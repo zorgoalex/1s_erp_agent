@@ -1,6 +1,6 @@
 # Конфигурация
 
-Bootstrap-настройки находятся в `appsettings.json`. Секрет 1С хранится отдельно в DPAPI blob под ACL service account.
+Bootstrap-настройки: поставочный `appsettings.json` в каталоге установки (значения по умолчанию, заменяется каждым релизом) плюс файл площадки `%ProgramData%\ErpOnecAgent\config\appsettings.site.json` (только значения площадки, обновлением не затрагивается; массивы из него заменяют поставочные целиком). См. «Обновление релиза» в `installation.md`. Секрет 1С хранится отдельно в DPAPI blob под ACL service account.
 
 - `Agent.AgentId`, `SiteId` — стабильные уникальные идентификаторы агента и площадки.
 - `Agent.DataDirectory` — локальный NTFS-каталог.

@@ -25,6 +25,9 @@ static async Task<int> RunAsync(string[] args)
         Args = args,
         ContentRootPath = AppContext.BaseDirectory
     });
+    // Site values live outside the install directory, so a release update replaces the whole
+    // install directory and a restart picks up the new defaults (SiteConfiguration).
+    var siteConfigPath = SiteConfiguration.Apply(builder.Configuration, AppContext.BaseDirectory, args);
     builder.Services.AddWindowsService(options => options.ServiceName = "ErpOnecAgent");
     ConfigureOptions(builder.Services, builder.Configuration);
 
@@ -38,6 +41,7 @@ static async Task<int> RunAsync(string[] args)
         .WriteTo.File(new Serilog.Formatting.Json.JsonFormatter(), Path.Combine(dataDirectory, "logs", "agent-.json"), rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30, shared: true)
         .CreateLogger();
     builder.Services.AddSerilog(Log.Logger, dispose: true);
+    if (!CliRunner.HasCommand(args)) Log.Information("AGENT_START Version={Version} SiteConfig={SiteConfig}", ThisAssembly.Version, siteConfigPath ?? "(none: shipped appsettings.json only)");
 
     builder.Services.AddSingleton(sp => new SqliteConnectionFactory(Path.Combine(sp.GetRequiredService<IOptions<AgentOptions>>().Value.DataDirectory, "data", "agent.db")));
     builder.Services.AddSingleton<SqliteMigrator>();

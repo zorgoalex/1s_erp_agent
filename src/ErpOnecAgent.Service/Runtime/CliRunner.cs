@@ -10,7 +10,7 @@ namespace ErpOnecAgent.Service.Runtime;
 public static class CliRunner
 {
     public static bool HasCommand(string[] args) => args.Any(static arg => arg is "--validate-config" or "--test-erp" or "--test-onec" or "--migrate" or "--integrity-check" or "--collect-diagnostics" or "--store-onec-credential" or "--version"
-        or "--etl-resolve-run" or "--etl-reset-domain" or "--etl-check-batches");
+        or "--etl-resolve-run" or "--etl-reset-domain" or "--etl-check-batches" or "--schema-version");
 
     public static async Task<int> RunAsync(IServiceProvider services, string[] args, CancellationToken cancellationToken)
     {
@@ -40,6 +40,21 @@ public static class CliRunner
         {
             Console.Error.WriteLine(missing);
             return 4;
+        }
+        // Read-only: the highest applied migration, so update-agent.ps1 knows whether an update
+        // changed the schema (a rollback then restores the pre-update database copy too).
+        if (args.Contains("--schema-version", StringComparer.Ordinal))
+        {
+            var factory = services.GetRequiredService<ErpOnecAgent.Infrastructure.Persistence.Sqlite.SqliteConnectionFactory>();
+            // Never creates a database: a missing one means the wrong DataDirectory or site file.
+            if (!File.Exists(factory.DatabasePath)) { Console.Error.WriteLine($"No database at {factory.DatabasePath}."); return 4; }
+            await using var connection = await factory.OpenAsync(cancellationToken).ConfigureAwait(false);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations';";
+            var hasLedger = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) > 0;
+            command.CommandText = "SELECT COALESCE(MAX(version),0) FROM schema_migrations;";
+            Console.WriteLine(hasLedger ? Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) : 0);
+            return 0;
         }
         if (args.Contains("--etl-check-batches", StringComparer.Ordinal))
             return await CheckRunBatchesAsync(services.GetRequiredService<IErpClient>(), store, Value(args, "--etl-check-batches"), Console.Out, cancellationToken).ConfigureAwait(false);

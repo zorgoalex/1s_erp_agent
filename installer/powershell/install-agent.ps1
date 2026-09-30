@@ -28,10 +28,13 @@ foreach ($child in 'data','data\backups','spool\creating','spool\ready','spool\a
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing -and $existing.Status -ne 'Stopped') { Stop-Service -Name $ServiceName -Force; $existing.WaitForStatus('Stopped',[TimeSpan]::FromSeconds(30)) }
 Get-ChildItem -LiteralPath $publish -Force | Copy-Item -Destination $InstallDirectory -Recurse -Force
-$targetConfig = Join-Path $InstallDirectory 'appsettings.json'
-# The publish output contains the safe template. The explicitly supplied,
-# operator-reviewed configuration must replace it on both install and upgrade.
-Copy-Item -LiteralPath $config -Destination $targetConfig -Force
+# Release update model: the install directory keeps the shipped appsettings.json (defaults,
+# replaced by every update); the operator-reviewed site values go to the site file outside it,
+# which updates never touch (update-agent.ps1). The agent reads the site file from its default
+# location, so a non-default DataDirectory here does not move it.
+$siteConfig = Join-Path $env:ProgramData 'ErpOnecAgent\config\appsettings.site.json'
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $siteConfig) | Out-Null
+Copy-Item -LiteralPath $config -Destination $siteConfig -Force
 
 $exe = Join-Path $InstallDirectory 'ErpOnecAgent.exe'
 if (-not $existing) {
