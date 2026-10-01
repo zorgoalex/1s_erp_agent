@@ -1021,6 +1021,94 @@ public sealed class EtlFinalizeStorageTests : IAsyncLifetime
         Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM watermarks"));
     }
 
+    // ---------- A06 (user decision 2026-10-01; ERP to-onec/0073) ----------
+
+    // A run whose complete never reached ERP within its budget (max 2 here): blocked COMPLETION_ATTEMPTS_EXHAUSTED.
+    private async Task<(Guid RunId, string Payload)> CompletionExhaustedRunAsync()
+    {
+        var (runId, _) = await AcceptJobRunAsync("entity_reload");
+        await BeginExtractCompleteAsync(runId, "clients", CursorJson(FinalClients), batchRows: 5, definitionJson: DefinitionJson("clients"), queryMode: "entity_reload");
+        Assert.IsType<EtlRunSealOutcome.Sealed>(await _store.SealEtlRunExtractionAsync(runId, ClaimOf(runId), CancellationToken.None));
+        await AcknowledgeAllBatchesAsync(runId);
+        var first = Assert.IsType<EtlRunClaimOutcome.Claimed>(await _store.TryClaimRunCompletionAsync(runId, "owner-1", DateTimeOffset.UtcNow, 2, CancellationToken.None));
+        await _store.MarkRunCompletionRetryAsync(runId, first.Claim.ClaimId, "HttpRequestException: no route to ERP", DateTimeOffset.UtcNow, 2, CancellationToken.None);
+        var second = Assert.IsType<EtlRunClaimOutcome.Claimed>(await _store.TryClaimRunCompletionAsync(runId, "owner-1", DateTimeOffset.UtcNow, 2, CancellationToken.None));
+        Assert.IsType<EtlRunCompletionRetryOutcome.Blocked>(await _store.MarkRunCompletionRetryAsync(runId, second.Claim.ClaimId, "HttpRequestException: no route to ERP", DateTimeOffset.UtcNow, 2, CancellationToken.None));
+        Assert.Equal("COMPLETION_ATTEMPTS_EXHAUSTED", (await RunRowAsync(runId)).FinalizeConflictCode);
+        return (runId, first.Claim.CompletePayloadJson);
+    }
+
+    [Fact]
+    public async Task A_completion_exhausted_by_an_outage_is_reopened_once_erp_answers_and_replays_the_same_bytes()
+    {
+        var (runId, payload) = await CompletionExhaustedRunAsync();
+        var blockedAt = DateTimeOffset.Parse((await ScalarStringAsync($"SELECT finished_at_utc FROM etl_runs WHERE run_id='{runId:D}'"))!, System.Globalization.CultureInfo.InvariantCulture);
+
+        // ERP has not answered since the block: nothing changes.
+        Assert.Equal(EtlCompletionReopenOutcome.ErpNotYetReachable, await _store.ReopenExhaustedCompletionAsync(runId, 3, blockedAt.AddSeconds(-1), DateTimeOffset.UtcNow, CancellationToken.None));
+        Assert.Equal("blocked", (await RunRowAsync(runId)).Status);
+
+        Assert.Equal(EtlCompletionReopenOutcome.Reopened, await _store.ReopenExhaustedCompletionAsync(runId, 3, blockedAt.AddSeconds(1), DateTimeOffset.UtcNow, CancellationToken.None));
+
+        var reclaim = Assert.IsType<EtlRunClaimOutcome.Claimed>(await _store.TryClaimRunCompletionAsync(runId, "owner-2", DateTimeOffset.UtcNow, 2, CancellationToken.None));
+        Assert.Equal(payload, reclaim.Claim.CompletePayloadJson);
+        Assert.IsType<EtlRunFinalizeOutcome.Finalized>(await _store.FinalizeEtlRunAsync(runId, reclaim.Claim.ClaimId, CancellationToken.None));
+        Assert.Equal("succeeded", (await RunRowAsync(runId)).Status);
+        Assert.Equal("finished", await ScalarStringAsync($"SELECT status FROM etl_jobs WHERE run_id='{runId:D}'"));
+        Assert.Equal(1, await ScalarAsync($"SELECT completion_reopen_count FROM etl_runs WHERE run_id='{runId:D}'"));
+    }
+
+    [Fact]
+    public async Task Reopens_are_bounded()
+    {
+        var (runId, _) = await CompletionExhaustedRunAsync();
+        Assert.Equal(EtlCompletionReopenOutcome.Reopened, await _store.ReopenExhaustedCompletionAsync(runId, 1, DateTimeOffset.UtcNow.AddMinutes(1), DateTimeOffset.UtcNow, CancellationToken.None));
+        // ERP drops again before the replay lands: the reopened run exhausts once more.
+        var claim = Assert.IsType<EtlRunClaimOutcome.Claimed>(await _store.TryClaimRunCompletionAsync(runId, "owner-2", DateTimeOffset.UtcNow, 2, CancellationToken.None));
+        Assert.IsType<EtlRunCompletionRetryOutcome.Blocked>(await _store.MarkRunCompletionRetryAsync(runId, claim.Claim.ClaimId, "timeout", DateTimeOffset.UtcNow, 2, CancellationToken.None));
+
+        Assert.Equal(EtlCompletionReopenOutcome.LimitReached, await _store.ReopenExhaustedCompletionAsync(runId, 1, DateTimeOffset.UtcNow.AddMinutes(1), DateTimeOffset.UtcNow, CancellationToken.None));
+        Assert.Equal("COMPLETION_ATTEMPTS_EXHAUSTED", (await RunRowAsync(runId)).FinalizeConflictCode);
+    }
+
+    [Theory]
+    [InlineData("RUN_GENERATION_CLOSED")]
+    [InlineData("RUN_UNKNOWN")]
+    public async Task A_run_erp_closed_itself_is_abandoned_locally_without_a_resend(string code)
+    {
+        var (runId, _) = await AcceptJobRunAsync("entity_reload");
+        await BeginExtractCompleteAsync(runId, "clients", CursorJson(FinalClients), batchRows: 5, definitionJson: DefinitionJson("clients"), queryMode: "entity_reload");
+        Assert.IsType<EtlRunSealOutcome.Sealed>(await _store.SealEtlRunExtractionAsync(runId, ClaimOf(runId), CancellationToken.None));
+        await AcknowledgeAllBatchesAsync(runId);
+        var claim = Assert.IsType<EtlRunClaimOutcome.Claimed>(await _store.TryClaimRunCompletionAsync(runId, "owner-1", DateTimeOffset.UtcNow, 8, CancellationToken.None));
+        await _store.BlockRunCompletionAsync(runId, claim.Claim.ClaimId, code, $"ERP refused the run completion: 409 {code}.", CancellationToken.None);
+
+        var candidate = Assert.Single(await _store.GetCompletionRecoveryCandidatesAsync(CancellationToken.None));
+        Assert.Equal(code, candidate.ConflictCode);
+        Assert.IsType<EtlRunResolutionOutcome.Resolved>(await _store.ResolveClosedAtErpRunAsync(runId, DateTimeOffset.UtcNow, CancellationToken.None));
+
+        Assert.Equal("agent:erp-closed", await ScalarStringAsync($"SELECT operator_id FROM etl_run_resolutions WHERE run_id='{runId:D}'"));
+        Assert.Equal("abandon", await ScalarStringAsync($"SELECT decision FROM etl_run_resolutions WHERE run_id='{runId:D}'"));
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM watermarks"));
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM etl_runs WHERE status='pending'"));
+        Assert.Empty(await _store.GetCompletionRecoveryCandidatesAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task The_recovery_worker_reopens_only_after_erp_answered()
+    {
+        var (runId, _) = await CompletionExhaustedRunAsync();
+        var state = new ErpOnecAgent.Service.Runtime.AgentRuntimeState();
+        var worker = new ErpOnecAgent.Service.Workers.Etl.EtlCompletionRecoveryWorker(_store, state,
+            Microsoft.Extensions.Options.Options.Create(new ErpOnecAgent.Application.Configuration.EtlOptions()),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ErpOnecAgent.Service.Workers.Etl.EtlCompletionRecoveryWorker>.Instance);
+
+        Assert.Equal(0, await worker.RunOnceAsync(CancellationToken.None));
+        state.LastErpSuccessAtUtc = DateTimeOffset.UtcNow.AddSeconds(1);
+        Assert.Equal(1, await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal("completing", (await RunRowAsync(runId)).Status);
+    }
+
     [Fact]
     public async Task Attempts_exhausted_blocks_run_and_job_preserving_payload()
     {

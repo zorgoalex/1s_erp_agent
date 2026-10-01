@@ -5,7 +5,7 @@ namespace ErpOnecAgent.Infrastructure.Persistence.Sqlite;
 
 public sealed class SqliteMigrator(SqliteConnectionFactory factory)
 {
-    public const int CurrentSchemaVersion = 16;
+    public const int CurrentSchemaVersion = 17;
 
     public async Task ApplyAsync(CancellationToken cancellationToken)
     {

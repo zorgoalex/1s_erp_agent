@@ -94,6 +94,22 @@ public enum EtlAutoRecoveryResult
     Refused
 }
 
+/// <summary>A06: a run blocked at completion that the agent may recover once ERP answers again.</summary>
+public sealed record EtlCompletionRecoveryCandidate(Guid RunId, string ConflictCode);
+
+/// <summary>A06: what a reopen of a run blocked COMPLETION_ATTEMPTS_EXHAUSTED did.</summary>
+public enum EtlCompletionReopenOutcome
+{
+    /// <summary>Back to 'completing'; the completion worker replays the stored complete.</summary>
+    Reopened,
+    /// <summary>ERP has not answered since the run was blocked; nothing changed.</summary>
+    ErpNotYetReachable,
+    /// <summary>Etl:MaxCompletionReopens reached; left for the operator (R1).</summary>
+    LimitReached,
+    /// <summary>Not (or no longer) a reopenable run; nothing changed.</summary>
+    NotEligible
+}
+
 /// <summary>One outcome of <c>AutoRecoverInterruptedRunsAsync</c>.</summary>
 public sealed record EtlAutoRecovery(Guid RunId, EtlAutoRecoveryResult Result, Guid? NewRunId, int Attempt, EtlRunResolutionRefusal? RefusalReason, bool InterruptionNoticeQueued = false);
 

@@ -140,6 +140,12 @@ public sealed class EtlOptions
     /// run then waits for a manual R1 as before).
     /// </summary>
     public int MaxAutoRecoveries { get; init; } = 3;
+
+    /// <summary>
+    /// A06: how many times a run blocked COMPLETION_ATTEMPTS_EXHAUSTED is reopened (same stored
+    /// complete replayed) after ERP becomes reachable again. 0 = never (operator R1, as before A06).
+    /// </summary>
+    public int MaxCompletionReopens { get; init; } = 3;
     /// <summary>
     /// V1: verify every full read (readScope "full") with $count before and after and an
     /// independent key-only pass; the verdict goes into complete as completeness. A failed or

@@ -239,6 +239,27 @@ public interface IAgentStore
     Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null) =>
         throw new NotSupportedException("This store does not support A05 verification.");
 
+    /// <summary>A06: unresolved runs blocked at completion with COMPLETION_ATTEMPTS_EXHAUSTED, RUN_GENERATION_CLOSED or RUN_UNKNOWN. Read-only.</summary>
+    Task<IReadOnlyList<EtlCompletionRecoveryCandidate>> GetCompletionRecoveryCandidatesAsync(CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This store does not support A06.");
+
+    /// <summary>
+    /// A06: reopens a run blocked COMPLETION_ATTEMPTS_EXHAUSTED for completion — status back to
+    /// 'completing' as a reclaim of the stored immutable complete — only when every batch is
+    /// acknowledged, ERP answered after the block (<paramref name="erpReachableAtUtc"/>) and the run
+    /// was reopened fewer than <paramref name="maxReopens"/> times.
+    /// </summary>
+    Task<EtlCompletionReopenOutcome> ReopenExhaustedCompletionAsync(Guid runId, int maxReopens, DateTimeOffset erpReachableAtUtc, DateTimeOffset nowUtc, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This store does not support A06.");
+
+    /// <summary>
+    /// A06: a run whose completion ERP refused with 409 RUN_GENERATION_CLOSED or RUN_UNKNOWN is closed
+    /// at ERP (to-onec/0073); it is resolved R1 abandon by the system operator, nothing is resent or
+    /// re-queued and no watermark moves.
+    /// </summary>
+    Task<EtlRunResolutionOutcome> ResolveClosedAtErpRunAsync(Guid runId, DateTimeOffset nowUtc, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This store does not support A06.");
+
     /// <summary>A04b: queued closing completes of interrupted runs that are due now (status pending).</summary>
     Task<IReadOnlyList<EtlInterruptionNotice>> GetDueInterruptionNoticesAsync(int limit, DateTimeOffset nowUtc, CancellationToken cancellationToken);
 
