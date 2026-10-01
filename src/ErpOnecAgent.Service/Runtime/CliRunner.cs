@@ -17,8 +17,14 @@ public static class CliRunner
         if (args.Contains("--version", StringComparer.Ordinal)) { Console.WriteLine(ThisAssembly.Version); return 0; }
         if (args.Contains("--store-onec-credential", StringComparer.Ordinal))
         {
-            Console.Write("1C username: "); var username = Console.ReadLine();
-            Console.Write("1C password: "); var password = ReadPassword(); Console.WriteLine();
+            // --username skips the name prompt. A password piped on stdin (a script reading a stored
+            // credential) is taken from its first line; otherwise it is typed with echo off. It is
+            // never taken from the command line.
+            var username = Value(args, "--username");
+            if (username is null) { Console.Write("1C username: "); username = Console.ReadLine(); }
+            string? password;
+            if (Console.IsInputRedirected) password = Console.In.ReadLine();
+            else { Console.Write("1C password: "); password = ReadPassword(); Console.WriteLine(); }
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password)) throw new InvalidOperationException("Username and password are required.");
             var onecOptions = services.GetRequiredService<IOptions<OnecOptions>>().Value;
             var name = (Value(args, "--purpose") ?? "read") switch
