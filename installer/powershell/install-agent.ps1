@@ -57,6 +57,25 @@ if ($LASTEXITCODE -ne 0) { throw "Setting the ACL of $DataDirectory failed." }
 & icacls.exe $InstallDirectory /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\${ServiceName}:(OI)(CI)RX" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Setting the ACL of $InstallDirectory failed." }
 
+# The ERP client certificate (LocalMachine\My) must be usable by the service account: grant it read
+# on the certificate's private key file. Without it TLS fails with 0x8009030E under the service.
+$siteJson = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+if ($siteJson.Erp.RequireClientCertificate -ne $false -and $siteJson.Erp.ClientCertificateThumbprint) {
+    $thumbprint = ([string]$siteJson.Erp.ClientCertificateThumbprint) -replace '\s', ''
+    $cert = Get-Item -LiteralPath "Cert:\LocalMachine\My\$thumbprint" -ErrorAction SilentlyContinue
+    if (-not $cert) { throw "ERP client certificate $thumbprint is not in LocalMachine\My." }
+    $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
+    if (-not $key) { $key = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($cert) }
+    if (-not $key) { throw "ERP client certificate $thumbprint has no accessible private key." }
+    $keyFile = if ($key -is [Security.Cryptography.RSACng] -or $key -is [Security.Cryptography.ECDsaCng]) {
+        Join-Path "$env:ProgramData\Microsoft\Crypto\Keys" $key.Key.UniqueName
+    } else {
+        Join-Path "$env:ProgramData\Microsoft\Crypto\RSA\MachineKeys" $cert.PrivateKey.CspKeyContainerInfo.UniqueKeyContainerName
+    }
+    & icacls.exe $keyFile /grant "NT SERVICE\${ServiceName}:R" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Granting the service read access to the certificate key ($keyFile) failed." }
+}
+
 Push-Location $InstallDirectory
 try {
     & $exe --migrate
