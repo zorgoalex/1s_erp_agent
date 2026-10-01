@@ -28,9 +28,15 @@ public sealed class BalanceEntityPathTests
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Turnovers(Dimensions='Номенклатура')", false)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Dimensions='Номенклатура')?$top=1", false)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Dimensions='Номенклатура'),Catalog_X", false)]
+    [InlineData("AccumulationRegister_Запасы/BalanceAndTurnovers(StartPeriod=datetime'2025-12-01T00:00:00',Dimensions='СтруктурнаяЕдиница,Номенклатура')", true)]
+    [InlineData("AccumulationRegister_Запасы/BalanceAndTurnovers(StartPeriod=datetime'2025-12-01T00:00:00',EndPeriod=datetime'2026-01-01T00:00:00',Dimensions='Номенклатура')", true)]
+    [InlineData("AccumulationRegister_Запасы/BalanceAndTurnovers(StartPeriod=datetime'2025-12-01T00:00:00',Periodicity='Month',Dimensions='Номенклатура')", false)]
+    [InlineData("AccumulationRegister_Запасы/BalanceAndTurnovers(Dimensions='Номенклатура')", false)]
+    [InlineData("AccumulationRegister_Запасы/BalanceAndTurnovers(StartPeriod=datetime'2025-12-01',Dimensions='Номенклатура')", false)]
+    [InlineData("AccumulationRegister_Запасы/BalanceAndTurnovers(StartPeriod=datetime'2025-12-01T00:00:00',Dimensions='Номенклатура',Condition='x')", false)]
     [InlineData("Catalog_X/../Catalog_Y", false)]
     [InlineData("Catalog X", false)]
-    public void Only_plain_sets_and_the_dimensioned_balance_are_safe_paths(string path, bool safe) =>
+    public void Only_plain_sets_and_the_dimensioned_balance_or_balance_and_turnovers_are_safe_paths(string path, bool safe) =>
         Assert.Equal(safe, OnecODataClient.IsSafeODataPath(path));
 
     [Fact]
