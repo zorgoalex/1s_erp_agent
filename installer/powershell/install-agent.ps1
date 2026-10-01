@@ -44,7 +44,11 @@ if (-not $existing) {
 & sc.exe config $ServiceName start= delayed-auto obj= "NT SERVICE\$ServiceName" | Out-Null
 & sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
 & sc.exe failureflag $ServiceName 1 | Out-Null
-& sc.exe sidtype $ServiceName restricted | Out-Null
+# 'unrestricted', not 'restricted': a restricted service token cannot use the ERP client
+# certificate's private key through Windows key isolation (TLS fails with 0x8009030E, found on
+# stage 2026-10-01). The service still runs as its own low-privilege virtual account with a
+# service SID; files are granted to that SID explicitly below.
+& sc.exe sidtype $ServiceName unrestricted | Out-Null
 
 # Well-known SIDs, not names: group names are localized (e.g. "Администраторы" on Russian Windows)
 # and an unmapped name makes icacls change nothing at all.
