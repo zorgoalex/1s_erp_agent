@@ -107,6 +107,22 @@ public sealed class EtlUnknownOutcomeA05Tests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Dead_letters_of_a_resolved_run_leave_the_heartbeat_count_but_stay_in_the_total()
+    {
+        // ERP to-onec/0067 (option b): deadLetters > 0 means "something to handle".
+        var (_, batchId) = await RunBlockedByA502Async();
+        var before = await _store.GetQueueMetricsAsync(CancellationToken.None);
+        Assert.True(before.DeadLetters >= 1);
+        Assert.Equal(before.DeadLetters, before.DeadLettersTotal);
+
+        await Worker(new LookupErp { [batchId] = false }).RunOnceAsync(CancellationToken.None);
+
+        var after = await _store.GetQueueMetricsAsync(CancellationToken.None);
+        Assert.Equal(0, after.DeadLetters);
+        Assert.Equal(before.DeadLettersTotal, after.DeadLettersTotal);
+    }
+
+    [Fact]
     public async Task Only_a_run_still_blocked_by_an_unknown_outcome_is_recovered_this_way()
     {
         var (runId, _, claim) = await ClaimedManualRunAsync(["clients"]);

@@ -13,5 +13,5 @@ public enum HealthState { Healthy, Degraded, OfflineErp, OfflineOnec, StorageWar
 /// </summary>
 public sealed record QueueMetrics(long CommandsPending, long ResultsPending, long EtlBatchesPending, long DeadLetters, long CommandsDeadLetter = 0,
     DateTimeOffset? OldestPendingCommandAtUtc = null, DateTimeOffset? OldestPendingResultAtUtc = null, long EtlRunsUnresolved = 0,
-    long EtlEntitiesFailing = 0);
+    long EtlEntitiesFailing = 0, long DeadLettersTotal = 0);
 

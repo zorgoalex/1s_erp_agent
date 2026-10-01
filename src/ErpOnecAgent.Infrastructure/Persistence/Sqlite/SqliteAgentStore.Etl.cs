@@ -227,12 +227,16 @@ public sealed partial class SqliteAgentStore
         // admissions) and stays counted after the result is acknowledged - one count per command,
         // never double counted and never zero while a dead-letter result exists. ETL batch dead
         // letters are included in the total; CommandsDeadLetter is the command-only breakdown.
+        // ETL batch dead letters count only while their run is unresolved (ERP to-onec/0067, option
+        // b): once R1/A04/A05 resolved the run there is nothing left to handle, and a monotonic
+        // count would teach the operator to ignore the field. DeadLettersTotal keeps every one.
         command.CommandText = """
             SELECT
               (SELECT COUNT(*) FROM commands_inbox WHERE status IN ('queued','retry_waiting','unknown_result','executing')),
               (SELECT COUNT(*) FROM results_outbox WHERE status NOT IN ('acknowledged','dead_letter')),
               (SELECT COUNT(*) FROM etl_batches WHERE status IN ('ready','uploading','retry_waiting')),
-              (SELECT COUNT(*) FROM commands_inbox WHERE result_status='dead_letter') + (SELECT COUNT(*) FROM etl_batches WHERE status='dead_letter')
+              (SELECT COUNT(*) FROM commands_inbox WHERE result_status='dead_letter')
+                + (SELECT COUNT(*) FROM etl_batches b WHERE b.status='dead_letter' AND NOT EXISTS (SELECT 1 FROM etl_run_resolutions x WHERE x.run_id = b.run_id))
                 + (SELECT COUNT(*) FROM results_outbox WHERE status='dead_letter'),
               (SELECT COUNT(*) FROM commands_inbox WHERE result_status='dead_letter'),
               (SELECT MIN(received_at_utc) FROM commands_inbox WHERE status IN ('queued','retry_waiting','unknown_result','executing')),
@@ -244,7 +248,9 @@ public sealed partial class SqliteAgentStore
                         ROW_NUMBER() OVER (PARTITION BY e.entity_name ORDER BY r.finished_at_utc DESC, r.run_id DESC) AS latest
                  FROM etl_run_entities e JOIN etl_runs r ON r.run_id = e.run_id
                  WHERE r.status = 'succeeded')
-               WHERE latest = 1 AND status = 'failed' AND failure_code IS NOT NULL);
+               WHERE latest = 1 AND status = 'failed' AND failure_code IS NOT NULL),
+              (SELECT COUNT(*) FROM commands_inbox WHERE result_status='dead_letter') + (SELECT COUNT(*) FROM etl_batches WHERE status='dead_letter')
+                + (SELECT COUNT(*) FROM results_outbox WHERE status='dead_letter');
             """;
         // Stage 6: the ages of the oldest pending command/result (timestamps are stored as UTC
         // round-trip strings, so MIN orders them chronologically) and the runs waiting for R1.
@@ -257,7 +263,8 @@ public sealed partial class SqliteAgentStore
             reader.IsDBNull(5) ? null : ParseUtc(reader.GetString(5)),
             reader.IsDBNull(6) ? null : ParseUtc(reader.GetString(6)),
             reader.GetInt64(7),
-            reader.GetInt64(8));
+            reader.GetInt64(8),
+            reader.GetInt64(9));
     }
 
     private static DateTimeOffset ParseUtc(string value) =>
