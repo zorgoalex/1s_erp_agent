@@ -26,7 +26,7 @@
 
 | Код | Смысл |
 |---|---|
-| `UPLOAD_OUTCOME_UNKNOWN` | Отправка пакета началась, ответа нет (таймаут, обрыв, не-2xx, падение процесса) |
+| `UPLOAD_OUTCOME_UNKNOWN` | Отправка пакета началась, ответа нет (таймаут, обрыв, не-2xx, падение процесса). С A05 агент раз в минуту спрашивает ERP (`GET etl/batches`) о каждом отправленном пакете run: если ни один не сохранён — сам разрешает run (R1 retry, оператор `agent:auto-verify`, ответ ERP записан в verification) и ставит работу заново (`ETL_UNKNOWN_OUTCOME_RECOVERED` / `ETL_UNKNOWN_OUTCOME_RESOLVED`); пока ERP недоступен — ждёт (`ETL_UNKNOWN_OUTCOME_LOOKUP_DEFERRED`). Вручную — только после `ETL_UNKNOWN_OUTCOME_STORED` (ERP пакет сохранил) или `ETL_UNKNOWN_OUTCOME_RECOVERY_LIMIT` |
 | `ACK_INVALID` | ERP вернул ACK, не прошедший проверку (статус, id, checksum, число строк) |
 | `UPLOAD_ATTEMPTS_EXHAUSTED` / `COMPLETION_ATTEMPTS_EXHAUSTED` | Исчерпан лимит попыток |
 | `PRECHECK_ATTESTATION_CONTRADICTED` | ERP подтвердил попытку, которая считалась неотправленной; возможна двойная доставка |

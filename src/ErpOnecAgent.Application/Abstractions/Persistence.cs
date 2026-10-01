@@ -224,6 +224,21 @@ public interface IAgentStore
     /// </summary>
     Task<IReadOnlyList<EtlAutoRecovery>> AutoRecoverInterruptedRunsAsync(int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null);
 
+    /// <summary>A05: unresolved runs blocked UPLOAD_OUTCOME_UNKNOWN (a batch send whose outcome is unknown), oldest first. Read-only.</summary>
+    Task<IReadOnlyList<Guid>> GetUnknownOutcomeRunsAsync(CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This store does not support A05 verification.");
+
+    /// <summary>
+    /// A05 (user decision 2026-10-01; ERP to-onec/0066: a batch absent from GET etl/batches is safe to
+    /// send again): after the caller verified at ERP that no batch of the run is stored, the run
+    /// blocked UPLOAD_OUTCOME_UNKNOWN is resolved exactly like A04 — R1 retry by the system operator
+    /// with <paramref name="remoteVerification"/> recorded, a manual job re-queued (bounded chain),
+    /// a scheduled run's key released — in ONE commit. A run no longer blocked for that reason is
+    /// refused (RunNotResolvable).
+    /// </summary>
+    Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null) =>
+        throw new NotSupportedException("This store does not support A05 verification.");
+
     /// <summary>A04b: queued closing completes of interrupted runs that are due now (status pending).</summary>
     Task<IReadOnlyList<EtlInterruptionNotice>> GetDueInterruptionNoticesAsync(int limit, DateTimeOffset nowUtc, CancellationToken cancellationToken);
 

@@ -30,16 +30,58 @@ public sealed partial class SqliteAgentStore
 
         var outcomes = new List<EtlAutoRecovery>();
         foreach (var runId in candidates)
-            outcomes.Add(await AutoRecoverRunAsync(runId, maxChain, nowUtc, currentSourceNamespace, cancellationToken).ConfigureAwait(false));
+            outcomes.Add(await AutoRecoverRunAsync(runId, InterruptedCause, maxChain, nowUtc, currentSourceNamespace, cancellationToken).ConfigureAwait(false));
         return outcomes;
     }
 
-    private async Task<EtlAutoRecovery> AutoRecoverRunAsync(Guid runId, int maxChain, DateTimeOffset nowUtc, string? currentSourceNamespace, CancellationToken cancellationToken)
+    // ---------- A05 (user decision 2026-10-01, to-onec/0066): an unknown send outcome verified at ERP ----------
+
+    internal const string UnknownOutcomeRecoveryOperator = "agent:auto-verify";
+
+    /// <inheritdoc cref="IAgentStore.GetUnknownOutcomeRunsAsync"/>
+    public async Task<IReadOnlyList<Guid>> GetUnknownOutcomeRunsAsync(CancellationToken cancellationToken)
+    {
+        var runs = new List<Guid>();
+        await using var connection = await factory.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT run_id FROM etl_runs WHERE status='blocked' AND finalize_conflict_code='UPLOAD_OUTCOME_UNKNOWN' AND resolved_at_utc IS NULL ORDER BY created_at_utc, run_id;";
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) runs.Add(Guid.Parse(reader.GetString(0)));
+        return runs;
+    }
+
+    /// <inheritdoc cref="IAgentStore.RecoverVerifiedUnknownOutcomeRunAsync"/>
+    public Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxChain, 1);
+        ArgumentException.ThrowIfNullOrWhiteSpace(remoteVerification);
+        return AutoRecoverRunAsync(runId, new RecoveryCause(UnknownOutcomeRecoveryOperator, remoteVerification, "UPLOAD_OUTCOME_UNKNOWN",
+            "A batch send had an unknown outcome; ERP confirmed it did not store the batch and the work was re-queued as a new run."),
+            maxChain, nowUtc, currentSourceNamespace, cancellationToken);
+    }
+
+    // Why a run is recovered: the blocking code it must still carry, who resolves it with what
+    // verification, and the message of its closing complete.
+    private sealed record RecoveryCause(string Operator, string Verification, string ConflictCode, string NoticeMessage);
+
+    private static readonly RecoveryCause InterruptedCause = new(AutoRecoveryOperator, AutoRecoveryVerification, "INTERRUPTED_NO_CHECKPOINT", RunInterruptedMessage);
+
+    private async Task<EtlAutoRecovery> AutoRecoverRunAsync(Guid runId, RecoveryCause cause, int maxChain, DateTimeOffset nowUtc, string? currentSourceNamespace, CancellationToken cancellationToken)
     {
         var now = nowUtc.ToUniversalTime().ToString("O");
         var runText = runId.ToString("D");
         await using var connection = await factory.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        // The cause is re-checked inside the commit: the run may have been resolved (or blocked for
+        // another reason) since it was selected.
+        if (await ScalarLongAsync(connection, transaction,
+                "SELECT COUNT(*) FROM etl_runs WHERE run_id=$run AND status='blocked' AND finalize_conflict_code=$code AND resolved_at_utc IS NULL;",
+                cancellationToken, ("$run", runText), ("$code", cause.ConflictCode)).ConfigureAwait(false) != 1)
+        {
+            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+            return new EtlAutoRecovery(runId, EtlAutoRecoveryResult.Refused, null, 0, EtlRunResolutionRefusal.RunNotResolvable);
+        }
 
         // The job of a manual run; a scheduled run has none (its schedule key is released by R1
         // and the scheduler creates the next run as usual).
@@ -68,7 +110,7 @@ public sealed partial class SqliteAgentStore
         }
 
         var resolution = await ResolveInTransactionAsync(connection, transaction,
-            new EtlRunResolutionRequest(runId, AutoRecoveryOperator, EtlRunResolutionDecision.Retry, AutoRecoveryVerification, WorkersQuiesced: true),
+            new EtlRunResolutionRequest(runId, cause.Operator, EtlRunResolutionDecision.Retry, cause.Verification, WorkersQuiesced: true),
             now, cancellationToken).ConfigureAwait(false);
         if (resolution is not EtlRunResolutionOutcome.Resolved)
         {
@@ -79,7 +121,7 @@ public sealed partial class SqliteAgentStore
         // A04b: ERP knows this run — queue the closing complete in the same commit, so ERP closes
         // the run at once instead of abandoning it after 24 h.
         var notice = await EnqueueInterruptionNoticeAsync(connection, transaction, runId, job?.CommandId, currentSourceNamespace, nowUtc, now,
-            RunInterruptedCode, RunInterruptedMessage, preferEntityFailure: false, cancellationToken).ConfigureAwait(false);
+            RunInterruptedCode, cause.NoticeMessage, preferEntityFailure: false, cancellationToken).ConfigureAwait(false);
 
         if (job is null)
         {
@@ -97,7 +139,7 @@ public sealed partial class SqliteAgentStore
         var originCommandId = RecoveryOriginCommand(job.AcceptanceResultJson) ?? job.CommandId;
         var acceptance = JsonSerializer.Serialize(new
         {
-            recovery = new { recoveryOf = runId, recoveryAttempt = attempt, originCommandId, reason = "INTERRUPTED_NO_CHECKPOINT" },
+            recovery = new { recoveryOf = runId, recoveryAttempt = attempt, originCommandId, reason = cause.ConflictCode },
             data = new { accepted = true, runId = newRunId, mode = job.Mode }
         }, JsonOptions);
         await ExecuteAsync(connection, transaction, """
