@@ -28,6 +28,9 @@ param(
     [string]$SiteConfigPath,
     [string]$ServiceName = 'ErpOnecAgent',
     [int]$HealthTimeoutSeconds = 240,
+    # The new version must open an ERP session (ERP_SESSION_STARTED) - proof that mTLS, identity and
+    # version are accepted. Pass -RequireErpSession:$false only when ERP is known to be down.
+    [bool]$RequireErpSession = $true,
     [switch]$AllowDowngrade
 )
 $ErrorActionPreference = 'Stop'
@@ -179,7 +182,8 @@ $processId = (Get-CimInstance Win32_Service -Filter "Name='$ServiceName'").Proce
 
 $deadline = $started.AddSeconds($HealthTimeoutSeconds)
 $health = $null
-while (-not $health -and [DateTimeOffset]::UtcNow -lt $deadline) {
+$session = $false
+while ((-not $health -or ($RequireErpSession -and -not $session)) -and [DateTimeOffset]::UtcNow -lt $deadline) {
     Start-Sleep -Seconds 10
     $current = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
     if ($current.State -ne 'Running' -or $current.ProcessId -ne $processId) { Undo 'the service stopped or restarted after the start' }
@@ -190,15 +194,17 @@ while (-not $health -and [DateTimeOffset]::UtcNow -lt $deadline) {
     $reader = [IO.StreamReader]::new($stream)
     try {
         while ($null -ne ($line = $reader.ReadLine())) {
-            if ($line.IndexOf('AGENT_HEALTH', [StringComparison]::Ordinal) -lt 0 -and $line.IndexOf('"Fatal"', [StringComparison]::Ordinal) -lt 0) { continue }
+            if ($line.IndexOf('AGENT_HEALTH', [StringComparison]::Ordinal) -lt 0 -and $line.IndexOf('ERP_SESSION_STARTED', [StringComparison]::Ordinal) -lt 0 -and $line.IndexOf('"Fatal"', [StringComparison]::Ordinal) -lt 0) { continue }
             try { $entry = $line | ConvertFrom-Json } catch { continue }
             if ([DateTimeOffset]::Parse($entry.Timestamp) -lt $started) { continue }
             if ($entry.Level -eq 'Fatal') { $reader.Dispose(); Undo "the agent logged a fatal error: $($entry.MessageTemplate)" }
             if ([string]$entry.MessageTemplate -like 'AGENT_HEALTH*') { $health = $entry.Properties }
+            if ([string]$entry.MessageTemplate -like 'ERP_SESSION_STARTED*') { $session = $true }
         }
     } finally { $reader.Dispose() }
 }
 if (-not $health) { Undo "no AGENT_HEALTH within $HealthTimeoutSeconds s" }
+if ($RequireErpSession -and -not $session) { Undo "no ERP session (ERP_SESSION_STARTED) within $HealthTimeoutSeconds s - check the ERP connection and the client certificate" }
 if ($health.State -in 'Fatal', 'IncompatibleVersion') { Undo "the new version reports $($health.State) ($($health.Reason))" }
 
 Step "Updated $oldVersion -> $newVersion. Health: $($health.State) ($($health.Reason)). Rollback copy kept in $rollback"

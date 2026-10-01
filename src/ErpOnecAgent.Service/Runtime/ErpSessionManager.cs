@@ -68,6 +68,9 @@ public sealed class ErpSessionManager(IErpClient erp, IOptions<AgentOptions> age
             }
             state.LastErpSuccessAtUtc = DateTimeOffset.UtcNow;
             _sessionId = response.SessionId;
+            // Proof of a working ERP connection (mTLS, identity, version): update-agent.ps1 waits for
+            // this after a release update before it keeps the new version.
+            logger?.LogInformation("ERP_SESSION_STARTED SessionId={SessionId} Version={Version}", response.SessionId, ThisAssembly.Version);
             return response.SessionId;
         }
         finally { _lock.Release(); }
