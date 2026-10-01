@@ -88,9 +88,12 @@ public sealed class CommandExecutionWorker(
         try
         {
             using var executing = state.BeginCommandExecution();
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            logger.LogDebug("COMMAND_EXECUTING CommandId={CommandId} Type={Type} Status={Status} Attempt={Attempt}", stored.Envelope.CommandId, stored.Envelope.CommandType, stored.Status, stored.AttemptCount);
             try
             {
                 await execution.ProcessAsync(stored, TryExecuteAdministrativeAsync, cancellationToken, () => state.Snapshot.CanExecuteCommands).ConfigureAwait(false);
+                logger.LogDebug("COMMAND_PASS_DONE CommandId={CommandId} ElapsedMs={ElapsedMs}", stored.Envelope.CommandId, (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
             catch (Exception ex)

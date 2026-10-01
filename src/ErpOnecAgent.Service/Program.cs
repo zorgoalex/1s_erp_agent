@@ -33,15 +33,22 @@ static async Task<int> RunAsync(string[] args)
 
     var dataDirectory = builder.Configuration[$"{AgentOptions.SectionName}:DataDirectory"] ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ErpOnecAgent");
     Directory.CreateDirectory(Path.Combine(dataDirectory, "logs"));
-    Log.Logger = new LoggerConfiguration().MinimumLevel.Information()
-        .MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
-        .MinimumLevel.Override("System.Net.Http", Serilog.Events.LogEventLevel.Warning)
-        .MinimumLevel.Override("Polly", Serilog.Events.LogEventLevel.Warning)
-        .Enrich.FromLogContext().WriteTo.Console(formatProvider: System.Globalization.CultureInfo.InvariantCulture)
-        .WriteTo.File(new Serilog.Formatting.Json.JsonFormatter(), Path.Combine(dataDirectory, "logs", "agent-.json"), rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30, shared: true)
-        .CreateLogger();
+    // AgentLogging: levels (default Debug), per-source overrides, daily + size rotation, retention;
+    // levels are re-read from the site file while running (LoggingLevelWatcher).
+    var (logger, logLevels) = AgentLogging.Create(builder.Configuration, Path.Combine(dataDirectory, "logs"));
+    Log.Logger = logger;
     builder.Services.AddSerilog(Log.Logger, dispose: true);
-    if (!CliRunner.HasCommand(args)) Log.Information("AGENT_START Version={Version} SiteConfig={SiteConfig}", ThisAssembly.Version, siteConfigPath ?? "(none: shipped appsettings.json only)");
+    builder.Services.AddSingleton(logLevels);
+    builder.Services.AddSingleton(new SiteConfigurationLocation(siteConfigPath, AppContext.BaseDirectory));
+    builder.Services.AddTransient<HttpTraceHandler>();
+    // Every HttpClient (ERP and 1C) traces its calls at Debug; outermost, so one line per logical call.
+    builder.Services.ConfigureHttpClientDefaults(static http => http.AddHttpMessageHandler<HttpTraceHandler>());
+    if (!CliRunner.HasCommand(args))
+    {
+        Log.Information("AGENT_START Version={Version} SiteConfig={SiteConfig}", ThisAssembly.Version, siteConfigPath ?? "(none: shipped appsettings.json only)");
+        Log.Information("LOGGING MinimumLevel={MinimumLevel} Overrides={Overrides} Directory={Directory}", logLevels.MinimumLevel,
+            string.Join(", ", logLevels.OverrideLevels.Select(static pair => $"{pair.Key}={pair.Value}")), Path.Combine(dataDirectory, "logs"));
+    }
 
     builder.Services.AddSingleton(sp => new SqliteConnectionFactory(Path.Combine(sp.GetRequiredService<IOptions<AgentOptions>>().Value.DataDirectory, "data", "agent.db")));
     builder.Services.AddSingleton<SqliteMigrator>();
@@ -88,6 +95,7 @@ static async Task<int> RunAsync(string[] args)
     builder.Services.AddHostedService<HealthMonitorWorker>();
     builder.Services.AddHostedService<HeartbeatWorker>();
     builder.Services.AddHostedService<MaintenanceWorker>();
+    builder.Services.AddHostedService<LoggingLevelWatcher>();
 
     using var host = builder.Build();
     try

@@ -89,6 +89,7 @@ public sealed class CommandLeaseWorker(
                 var leaseStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 var lease = await erp.LeaseCommandAsync(new LeaseRequest(sessionId, supportedTypes, erpOptions.Value.LongPollSeconds, new LeaseLoad(occupied, options.MaxConcurrency)), stoppingToken).ConfigureAwait(false);
                 state.LastErpSuccessAtUtc = DateTimeOffset.UtcNow; failureCount = 0;
+                if (lease.HasCommand) logger.LogDebug("COMMAND_LEASED LeaseId={LeaseId} ExpiresAtUtc={ExpiresAt} Occupied={Occupied}/{Capacity}", lease.LeaseId, lease.LeaseExpiresAtUtc, occupied, options.MaxConcurrency);
                 if (!lease.HasCommand)
                 {
                     var rest = EmptyLeaseMinimumCycle - System.Diagnostics.Stopwatch.GetElapsedTime(leaseStarted);

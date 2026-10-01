@@ -86,6 +86,7 @@ public sealed class HeartbeatWorker(
                     configuration?.Rejection?.Reason);
                 await erp.SendHeartbeatAsync(request, stoppingToken).ConfigureAwait(false);
                 state.LastErpSuccessAtUtc = DateTimeOffset.UtcNow;
+                logger.LogDebug("HEARTBEAT_SENT State={State} Mode={Mode}", request.State, state.Snapshot.EffectiveMode);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
             catch (Exception ex) { sessions.Invalidate(); logger.LogWarning(ex, "Heartbeat failed"); }

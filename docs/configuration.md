@@ -98,3 +98,31 @@ ERP принимает самоподписанный клиентский се�
 - в `Erp:ClientCertificateThumbprint` укажите выведенный отпечаток SHA-1.
 
 Закрытый ключ машину не покидает.
+
+## Логирование (`AgentLogging`)
+
+Журнал — JSON-строки в `{Agent:DataDirectory}\logs\agent-YYYYMMDD.json`. Настройки в разделе `AgentLogging`: поставочные значения
+в `appsettings.json`, свои значения площадки — в файле площадки.
+
+| Ключ | По умолчанию | Смысл |
+|---|---|---|
+| `MinimumLevel` | `Debug` | Общий уровень: `Verbose`/`Trace`, `Debug`, `Information`, `Warning`, `Error`, `Fatal` |
+| `Overrides` | `Microsoft`, `System.Net.Http`, `Polly` = `Warning` | Свой уровень для шумных источников |
+| `ConsoleMinimumLevel` | `Information` | Уровень консоли (при запуске не службой) |
+| `FileSizeLimitMegabytes` | `50` | При достижении размера начинается новый файл `agent-YYYYMMDD_001.json` |
+| `RetainedFileCountLimit` | `100` | Сколько файлов хранится максимум |
+| `RetainedDays` | `30` | Файлы старше удаляются |
+
+- **Ротация:** новый файл каждый день и при достижении размера; старые удаляются по числу и сроку.
+  Объём журнала ограничен: не больше `RetainedFileCountLimit × FileSizeLimitMegabytes`.
+- **Смена уровня без перезапуска:** `MinimumLevel` и `Overrides` можно поменять в файле площадки. Агент перечитывает их каждые
+  30 с и пишет `LOG_LEVEL_CHANGED`. Размер, срок хранения и новые источники в `Overrides` применяются при перезапуске.
+- **При старте:** записи `AGENT_START` и `LOGGING` фиксируют версию, файл площадки и действующие уровни.
+- **На уровне `Debug`:**
+  - каждый HTTP-запрос к ERP и 1С (`HTTP <метод> <хост/путь?запрос> -> <статус> in <мс>, <байт>, X-Request-Id=…`), без заголовков и тел;
+  - решения агента: `COMMAND_LEASED`, `COMMAND_EXECUTING`, `COMMAND_PASS_DONE`, `HEARTBEAT_SENT`.
+
+  Пароли и строки данных в журнал не попадают.
+- **Ориентир объёма:** при `Debug` на stage несколько МБ в сутки (ежечасная выгрузка, long-poll каждые 25 с). Когда работа станет
+  стабильной, достаточно `Information`.
+
