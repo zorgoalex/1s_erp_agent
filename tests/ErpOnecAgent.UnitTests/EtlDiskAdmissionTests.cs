@@ -42,6 +42,25 @@ public sealed class EtlDiskAdmissionTests : IDisposable
     public void Disk_full_codes_are_recognized_per_platform(int hresult, bool windows, bool expected) =>
         Assert.Equal(expected, EtlDiskAdmission.IsDiskFull(hresult, windows));
 
+    // Stage 2026-10-02: an empty entity set produced a 0-byte file, which is not gzip; ERP answered 400.
+    [Fact]
+    public async Task An_empty_batch_is_a_valid_gzip_member_of_an_empty_stream()
+    {
+        var spool = new FileSpoolStore(_root);
+
+        var batch = await spool.WriteBatchAsync(Guid.NewGuid(), Entity(), [], null, null, CancellationToken.None);
+
+        Assert.Equal(0, batch.RowCount);
+        var bytes = await File.ReadAllBytesAsync(batch.FilePath);
+        Assert.True(bytes.Length > 0);
+        Assert.Equal([0x1f, 0x8b], bytes[..2]);
+        await using var gzip = new System.IO.Compression.GZipStream(new MemoryStream(bytes), System.IO.Compression.CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+        await gzip.CopyToAsync(plain);
+        Assert.Equal(0, plain.Length);
+        Assert.Equal(Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(bytes)), batch.Sha256);
+    }
+
     [Fact]
     public async Task A_single_large_row_is_checked_against_its_own_size_before_it_is_written()
     {

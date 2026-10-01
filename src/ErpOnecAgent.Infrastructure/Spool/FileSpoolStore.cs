@@ -20,6 +20,9 @@ public sealed class FileSpoolStore(string spoolRoot, long maxBatchCompressedByte
     private readonly long _maxBatchCompressedBytes = maxBatchCompressedBytes > 0 ? maxBatchCompressedBytes : throw new ArgumentOutOfRangeException(nameof(maxBatchCompressedBytes));
     private readonly long _maxSpoolBytes = maxSpoolBytes > 0 ? maxSpoolBytes : throw new ArgumentOutOfRangeException(nameof(maxSpoolBytes));
 
+    // gzip of zero bytes: 10-byte header, an empty final deflate block (03 00), CRC32 = 0, ISIZE = 0.
+    private static readonly byte[] EmptyGzipMember = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+
     public async Task<EtlBatch> WriteBatchAsync(Guid runId, EtlEntityDefinition entity, IReadOnlyList<JsonElement> rows, EtlCursor? watermarkFrom, EtlCursor? watermarkTo, CancellationToken cancellationToken)
     {
         var batchId = Guid.NewGuid();
@@ -59,6 +62,12 @@ public sealed class FileSpoolStore(string spoolRoot, long maxBatchCompressedByte
                     await gzip.WriteAsync("\n"u8.ToArray(), cancellationToken).ConfigureAwait(false);
                     uncompressed += bytes.Length + 1;
                 }
+                // An empty batch (an empty entity set) must still be a valid gzip member: GZipStream
+                // emits nothing at all unless something was written, and a 0-byte body under
+                // Content-Encoding: gzip is not gzip (ERP answered 400, stage 2026-10-02).
+                // (a zero-length write does not make it emit the member either), so the member of an empty
+                // stream is written as is; the unused GZipStream then adds nothing when disposed.
+                if (rows.Count == 0) await file.WriteAsync(EmptyGzipMember, cancellationToken).ConfigureAwait(false);
             }
             var temporaryLength = new FileInfo(temporaryPath).Length;
             if (temporaryLength > _maxBatchCompressedBytes) throw new IOException($"Compressed ETL batch exceeds configured limit of {_maxBatchCompressedBytes} bytes.");
