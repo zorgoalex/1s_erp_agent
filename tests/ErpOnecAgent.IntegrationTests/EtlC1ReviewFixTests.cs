@@ -576,7 +576,7 @@ public sealed class EtlC1ReviewFixTests : IAsyncLifetime
     [InlineData(503, "SOMETHING_ELSE")]
     [InlineData(500, "BATCH_NOT_STORED_RETRYABLE")]
     [InlineData(409, "BATCH_CONFLICT")]
-    [InlineData(422, "ENTITY_REVOKED")]
+    [InlineData(400, null)] // a 4xx without an ERP code (a proxy) proves nothing
     public async Task E2_any_other_failure_after_sending_still_quarantines_the_batch(int status, string? code)
     {
         var spool = new FileSpoolStore(Path.Combine(_database.Root, "spool"));
@@ -591,6 +591,33 @@ public sealed class EtlC1ReviewFixTests : IAsyncLifetime
 
         Assert.Equal("dead_letter", await ScalarStringAsync($"SELECT status FROM etl_batches WHERE batch_id='{batchId:D}'"));
         Assert.Equal("UPLOAD_OUTCOME_UNKNOWN", await ScalarStringAsync($"SELECT quarantine_code FROM etl_batches WHERE batch_id='{batchId:D}'"));
+    }
+
+    // Stage 2026-10-02: an empty batch answered 400 INVALID_REQUEST was treated as an unknown outcome
+    // and A05 re-ran the doomed work three times. A coded request refusal is definite.
+    [Theory]
+    [InlineData(400, "INVALID_REQUEST")]
+    [InlineData(413, "BATCH_TOO_LARGE")]
+    [InlineData(422, "BATCH_PAYLOAD_INVALID")]
+    public async Task A_coded_request_refusal_blocks_the_run_at_once_and_is_never_auto_recovered(int status, string code)
+    {
+        var spool = new FileSpoolStore(Path.Combine(_database.Root, "spool"));
+        var (runId, batches) = await SealedRunWithFileAsync(spool);
+        var erp = new FakeErpClient
+        {
+            Handler = (_, _, _) => Task.FromException<BatchUploadResponse>(new ErpApiException((System.Net.HttpStatusCode)status, code, null, "req-9"))
+        };
+        var worker = UploadWorker(_store, spool, erp);
+
+        await worker.RunOnceAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(1, erp.UploadCalls);
+        Assert.Equal("blocked", await ScalarStringAsync($"SELECT status FROM etl_runs WHERE run_id='{runId:D}'"));
+        Assert.Equal("BATCH_REFUSED", await ScalarStringAsync($"SELECT finalize_conflict_code FROM etl_runs WHERE run_id='{runId:D}'"));
+        Assert.Contains(code, await ScalarStringAsync($"SELECT last_error FROM etl_batch_send_attempts WHERE batch_id='{batches[0].BatchId:D}'"), StringComparison.Ordinal);
+        // Not an unknown outcome: A05 has nothing to verify or re-queue.
+        Assert.Empty(await _store.GetUnknownOutcomeRunsAsync(CancellationToken.None));
     }
 
     [Fact]

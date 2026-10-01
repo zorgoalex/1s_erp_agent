@@ -145,6 +145,18 @@ public sealed class EtlUploadWorker(
             await DeleteBatchFileAsync(batch, "ETL_BATCH_FILE_DELETED_REVOKED").ConfigureAwait(false);
             return true;
         }
+        if (result.Error is ErpApiException refusal && IsDefiniteBatchRefusal(refusal))
+        {
+            // ERP validated the request and refused it (a coded 400/413/415/422): nothing was stored
+            // and the same bytes can never be accepted. Found on stage 2026-10-02: an empty batch was
+            // answered 400 INVALID_REQUEST, treated as an unknown outcome and re-run three times by
+            // A05. The run is blocked BATCH_REFUSED at once (operator / ERP fix), never auto-retried.
+            var refused = await RecordOutcomeAsync(due.BatchId, () => store.FailClaimedBatchSendAsync(due.BatchId, claim.AttemptId,
+                $"ERP refused the batch: {(int?)refusal.StatusCode} {refusal.ApiErrorCode} (requestId {refusal.RequestId})", result.HttpStatus, CancellationToken.None, BatchRefused)).ConfigureAwait(false);
+            logger.LogError("ETL_BATCH_REFUSED BatchId={BatchId} Entity={Entity} Rows={Rows} Status={Status} Code={Code} RequestId={RequestId} Outcome={Outcome} — ERP rejected the batch; the run is blocked, manual resolution (R1) after the cause is fixed",
+                due.BatchId, due.EntityName, due.RowCount, (int?)refusal.StatusCode, refusal.ApiErrorCode, refusal.RequestId, refused);
+            return true;
+        }
         if (result.Response is null)
         {
             var failed = await RecordOutcomeAsync(due.BatchId, () => store.FailClaimedBatchSendAsync(due.BatchId, claim.AttemptId, $"{result.Error!.GetType().Name}: {result.Error.Message}", result.HttpStatus, CancellationToken.None)).ConfigureAwait(false);
@@ -169,6 +181,14 @@ public sealed class EtlUploadWorker(
     }
 
     internal const string EntityRevoked = "ENTITY_REVOKED";
+    internal const string BatchRefused = "BATCH_REFUSED";
+
+    // A request ERP itself validated and rejected: an ERP error code AND a status that says "this
+    // request is wrong". A 4xx without an ERP code (a proxy) and every 409/5xx stay unknown outcomes.
+    internal static bool IsDefiniteBatchRefusal(ErpApiException ex) =>
+        ex.ApiErrorCode is not null
+        && ex.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.RequestEntityTooLarge
+            or System.Net.HttpStatusCode.UnsupportedMediaType or System.Net.HttpStatusCode.UnprocessableEntity;
 
     private async Task DeleteBatchFileAsync(EtlBatch batch, string evidence)
     {
