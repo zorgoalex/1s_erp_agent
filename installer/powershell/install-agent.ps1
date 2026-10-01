@@ -46,8 +46,12 @@ if (-not $existing) {
 & sc.exe failureflag $ServiceName 1 | Out-Null
 & sc.exe sidtype $ServiceName restricted | Out-Null
 
-& icacls.exe $DataDirectory /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" "NT SERVICE\${ServiceName}:(OI)(CI)M" | Out-Null
-& icacls.exe $InstallDirectory /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F" "NT SERVICE\${ServiceName}:(OI)(CI)RX" | Out-Null
+# Well-known SIDs, not names: group names are localized (e.g. "Администраторы" on Russian Windows)
+# and an unmapped name makes icacls change nothing at all.
+& icacls.exe $DataDirectory /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\${ServiceName}:(OI)(CI)M" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Setting the ACL of $DataDirectory failed." }
+& icacls.exe $InstallDirectory /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "NT SERVICE\${ServiceName}:(OI)(CI)RX" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Setting the ACL of $InstallDirectory failed." }
 
 Push-Location $InstallDirectory
 try {
