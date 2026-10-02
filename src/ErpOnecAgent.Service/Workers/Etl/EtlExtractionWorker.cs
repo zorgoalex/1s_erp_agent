@@ -254,7 +254,8 @@ public sealed class EtlExtractionWorker(
         // V1: a full read (readScope "full") is verified with $count before/after and an
         // independent key-only pass. The check never fails the entity; it only yields a verdict.
         var fullScope = mode is not "incremental" || entity.UpdatedAtField is null;
-        var verify = fullScope && options.VerifyFullReads;
+        // An extension source (the event log) has nothing to count: its full read is not_checked.
+        var verify = fullScope && options.VerifyFullReads && !entity.IsExtensionSource();
         long? countBefore = null;
         string? verifyFailure = null;
         if (verify) (countBefore, verifyFailure) = await TryCountAsync(entity, cancellationToken).ConfigureAwait(false);

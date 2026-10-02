@@ -69,7 +69,12 @@ static async Task<int> RunAsync(string[] args)
 
     builder.Services.AddHttpClient<IOnecCommandClient, OnecCommandClient>((sp, client) => ConfigureOnecClient(client, sp.GetRequiredService<IOptions<OnecOptions>>().Value.CommandApiBaseUrl, sp.GetRequiredService<IOptions<OnecOptions>>().Value.RequestTimeoutSeconds)).ConfigurePrimaryHttpMessageHandler(static () => CreateBaseHandler());
     builder.Services.AddHttpClient<IOnecHealthClient, OnecHealthClient>((sp, client) => ConfigureOnecClient(client, sp.GetRequiredService<IOptions<OnecOptions>>().Value.CommandApiBaseUrl, sp.GetRequiredService<IOptions<OnecOptions>>().Value.HealthTimeoutSeconds)).ConfigurePrimaryHttpMessageHandler(static () => CreateBaseHandler()).AddStandardResilienceHandler();
-    builder.Services.AddHttpClient<IOnecODataClient, OnecODataClient>((sp, client) => ConfigureOnecClient(client, sp.GetRequiredService<IOptions<OnecOptions>>().Value.ODataBaseUrl, sp.GetRequiredService<IOptions<OnecOptions>>().Value.RequestTimeoutSeconds)).ConfigurePrimaryHttpMessageHandler(static () => CreateBaseHandler());
+    builder.Services.AddHttpClient<OnecODataClient>((sp, client) => ConfigureOnecClient(client, sp.GetRequiredService<IOptions<OnecOptions>>().Value.ODataBaseUrl, sp.GetRequiredService<IOptions<OnecOptions>>().Value.RequestTimeoutSeconds)).ConfigurePrimaryHttpMessageHandler(static () => CreateBaseHandler());
+    // The event log method of the extension ("ext:objectchanges" sets): same publication as the
+    // command API, read credential, no resilience handler (a failed read fails the entity; the next
+    // run reads the period again). The extraction worker reads every set through OnecEntitySource.
+    builder.Services.AddHttpClient<OnecObjectChangesClient>((sp, client) => ConfigureOnecClient(client, sp.GetRequiredService<IOptions<OnecOptions>>().Value.CommandApiBaseUrl, sp.GetRequiredService<IOptions<OnecOptions>>().Value.RequestTimeoutSeconds)).ConfigurePrimaryHttpMessageHandler(static () => CreateBaseHandler());
+    builder.Services.AddTransient<IOnecODataClient, OnecEntitySource>();
     // A10c: no resilience handler on the OData client — OnecODataClient retries whole pages
     // itself (bounded, body included); a second layer would multiply attempts and its 10 s
     // attempt timeout would cut long 1C queries.

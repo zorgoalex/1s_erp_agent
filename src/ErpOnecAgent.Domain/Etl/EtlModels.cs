@@ -59,6 +59,13 @@ public static class EtlEntityDefinitionExtensions
             : "[" + string.Join(',', values) + "]";
     }
 
+    /// <summary>
+    /// A set read through a method of the 1C extension instead of OData (path "ext:…", e.g.
+    /// "ext:objectchanges" — the event log). It has no $count and no key pass.
+    /// </summary>
+    public static bool IsExtensionSource(this EtlEntityDefinition entity) =>
+        entity.ODataPath.StartsWith("ext:", StringComparison.Ordinal);
+
     public static bool RunsOnSchedule(this EtlEntityDefinition entity) =>
         !string.Equals(entity.SyncMode, "manual_only", StringComparison.OrdinalIgnoreCase);
 }

@@ -664,6 +664,32 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
 
     // ---------- V1: verified completeness of full reads ----------
 
+    [Fact]
+    public async Task An_extension_source_full_read_is_reported_not_checked_and_never_counted()
+    {
+        var h = NewHarness(["object_changes"]);
+        h.OData.Rows["object_changes"] =
+        [
+            JsonDocument.Parse("""{"atUtc":"2026-09-19T09:50:00Z","eventKind":"updated","objectType":"Document_Orders","objectRef":"A1","userId":null}""").RootElement,
+            JsonDocument.Parse("""{"atUtc":"2026-09-19T09:55:00Z","eventKind":"posted","objectType":"Document_Orders","objectRef":"A1","userId":"u-1"}""").RootElement
+        ];
+        // A $count would throw NotSupportedException in production; here it would consume this script.
+        h.OData.Counts = new([99]);
+
+        var runId = await ExtractBaselineAsync(h, "object_changes");
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+
+        Assert.Equal("succeeded", await RunStatusAsync(runId));
+        Assert.Equal("not_checked", await ScalarStringAsync($"SELECT read_completeness FROM etl_run_entities WHERE run_id='{runId:D}' AND entity_name='object_changes'"));
+        Assert.Single(h.OData.Counts);
+        using var body = JsonDocument.Parse(Assert.Single(h.Erp.Completions).Payload);
+        var item = Assert.Single(body.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal("full", item.GetProperty("readScope").GetString());
+        Assert.Equal("not_checked", item.GetProperty("completeness").GetString());
+        Assert.Equal(2, item.GetProperty("rowsRead").GetInt64());
+    }
+
     [Theory]
     [InlineData("verified", null)]
     [InlineData("count-changed", "COUNT_CHANGED")]
@@ -908,6 +934,9 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
     [
         new("clients", "Catalog_Clients", "Ref_Key", "UpdatedAt", "DeletionMark", ["Ref_Key", "UpdatedAt", "DeletionMark"], "incremental", 500, 10),
         new("orders", "Document_Orders", "Ref_Key", "Date", "Posted", ["Ref_Key", "Date", "Posted"], "incremental", 500, 10),
+        // The event log method of the 1C extension: no $count, no key pass.
+        new("object_changes", "ext:objectchanges", "atUtc", "atUtc", null, ["atUtc", "eventKind", "objectType", "objectRef", "userId"], "incremental", 2000, 15,
+            KeyFields: ["atUtc", "eventKind", "objectType", "objectRef", "userId"], Filter: "from=2025-12-01T00:00:00Z"),
     ];
 
     private static JsonElement ClientRow(string id, string updatedAt, bool deleted = false, string? blob = null)
