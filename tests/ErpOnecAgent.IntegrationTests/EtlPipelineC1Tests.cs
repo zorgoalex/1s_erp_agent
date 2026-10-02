@@ -644,6 +644,88 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         Assert.Equal(3, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
     }
 
+    // The production computer reboots at 05:00 every night: the 05:01 slot passes while the agent is down.
+    [Fact]
+    public async Task A_start_after_a_missed_clock_slot_runs_at_once_and_a_start_within_the_same_slot_waits()
+    {
+        var h = NewHarness(["clients"], runOnStartup: false);
+        h.OData.Rows["clients"] = [ClientRow("A1", "2026-09-19T09:50:00Z")];
+        var baselineRun = await ExtractBaselineAsync(h, "clients");
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal("succeeded", await RunStatusAsync(baselineRun));
+        var now = new DateTimeOffset(2026, 10, 3, 23, 1, 2, TimeSpan.Zero);
+
+        // 23:01 — the clock run of the hour (the first start of this version, so it is due at once).
+        using (var hourly = h.NewExtractionWorker(() => now))
+        {
+            await hourly.InitializeScheduleAsync(CancellationToken.None);
+            Assert.True(await hourly.RunOnceAsync(CancellationToken.None));
+        }
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+
+        // A forced restart at 23:30: the 23:01 slot was served — wait for 00:01.
+        now = new DateTimeOffset(2026, 10, 3, 23, 30, 0, TimeSpan.Zero);
+        using (var sameSlot = h.NewExtractionWorker(() => now))
+        {
+            Assert.Equal(new DateTimeOffset(2026, 10, 4, 0, 1, 0, TimeSpan.Zero), await sameSlot.InitializeScheduleAsync(CancellationToken.None));
+            Assert.False(await sameSlot.RunOnceAsync(CancellationToken.None));
+        }
+
+        // The nightly reboot: down at 00:00, back at 00:05 — the 00:01 slot was missed, run now.
+        now = new DateTimeOffset(2026, 10, 4, 0, 5, 0, TimeSpan.Zero);
+        using var afterReboot = h.NewExtractionWorker(() => now);
+        Assert.Equal(now, await afterReboot.InitializeScheduleAsync(CancellationToken.None));
+        Assert.True(await afterReboot.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(3, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+    }
+
+    // A reboot during extraction (or a send ERP did not store) closes the scheduled run; its work is redone at once.
+    [Fact]
+    public async Task A_closed_interrupted_scheduled_run_is_redone_at_once_but_only_once_per_clock_slot()
+    {
+        var h = NewHarness(["clients"], runOnStartup: false);
+        h.OData.Rows["clients"] = [ClientRow("A1", "2026-09-19T09:50:00Z")];
+        var baselineRun = await ExtractBaselineAsync(h, "clients");
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal("succeeded", await RunStatusAsync(baselineRun));
+        var now = new DateTimeOffset(2026, 10, 3, 14, 1, 2, TimeSpan.Zero);
+        var signal = new EtlScheduleSignal();
+        using var worker = h.NewExtractionWorker(() => now, signal);
+        await worker.InitializeScheduleAsync(CancellationToken.None);
+        Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+
+        // 14:10 — nothing is due until 15:01...
+        now = new DateTimeOffset(2026, 10, 3, 14, 10, 0, TimeSpan.Zero);
+        Assert.False(await worker.RunOnceAsync(CancellationToken.None));
+        // ...until an interrupted scheduled run is reported closed.
+        signal.RequestRedo();
+        Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal(3, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+
+        // A second interruption before the next clock slot waits for the clock.
+        signal.RequestRedo();
+        Assert.False(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(3, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+
+        // 15:01 — the clock run; after it one redo is allowed again.
+        now = new DateTimeOffset(2026, 10, 3, 15, 1, 1, TimeSpan.Zero);
+        Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        signal.RequestRedo();
+        Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(5, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+    }
+
     // ERP to-onec/0092: start_full_sync for a just-published set arrived 10 s before its configuration.
     [Fact]
     public async Task P10_An_entity_published_moments_ago_is_found_by_refreshing_the_configuration_before_refusing()
@@ -1171,6 +1253,10 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         public EtlExtractionWorker NewExtractionWorker(string agentVersion) => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
             NullLogger<EtlExtractionWorker>.Instance) { AgentVersion = agentVersion };
+
+        public EtlExtractionWorker NewExtractionWorker(Func<DateTimeOffset> clock, EtlScheduleSignal? signal = null) => new(
+            Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
+            NullLogger<EtlExtractionWorker>.Instance, signal) { Clock = clock };
 
         public EtlUploadWorker NewUploadWorker() => new(
             Store, Spool, Erp, State, Etl, Agent, NullLogger<EtlUploadWorker>.Instance);

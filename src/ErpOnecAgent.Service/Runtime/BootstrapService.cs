@@ -22,7 +22,8 @@ public sealed class BootstrapService(
     IOptions<OnecOptions> onecOptions,
     ILogger<BootstrapService> logger,
     SqliteConnectionFactory? database = null,
-    IOptions<EtlOptions>? etlOptions = null) : IHostedService
+    IOptions<EtlOptions>? etlOptions = null,
+    EtlScheduleSignal? scheduleSignal = null) : IHostedService
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
 
@@ -81,6 +82,7 @@ public sealed class BootstrapService(
                         break;
                     case EtlAutoRecoveryResult.ScheduledReleased:
                         logger.LogWarning("ETL_RUN_AUTO_RESOLVED RunId={RunId} CloseQueued={CloseQueued} — interrupted scheduled run resolved; the next scheduled run redoes the work", recovered.RunId, recovered.InterruptionNoticeQueued);
+                        scheduleSignal?.RequestRedo();
                         break;
                     case EtlAutoRecoveryResult.LimitReached:
                         logger.LogError("ETL_RUN_AUTO_RECOVERY_LIMIT RunId={RunId} Attempts={Attempts} — the run keeps being interrupted; manual resolution (R1) required", recovered.RunId, recovered.Attempt);

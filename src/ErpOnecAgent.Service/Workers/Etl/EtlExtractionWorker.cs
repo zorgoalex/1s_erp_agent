@@ -32,7 +32,8 @@ public sealed class EtlExtractionWorker(
     IOptions<EtlOptions> etlOptions,
     IOptions<StorageOptions> storageOptions,
     IOptions<AgentOptions> agentOptions,
-    ILogger<EtlExtractionWorker> logger) : BackgroundService
+    ILogger<EtlExtractionWorker> logger,
+    EtlScheduleSignal? scheduleSignal = null) : BackgroundService
 {
     internal const string ScheduleKey = "incremental";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -45,6 +46,14 @@ public sealed class EtlExtractionWorker(
     // agent_state only when that run's tick fires, so a restart before it does not lose the run.
     internal const string LastScheduledVersionKey = "etl.last_scheduled_agent_version";
     private string? _versionAwaitingRun;
+    // When the last scheduled tick fired (agent_state): a start that finds a clock slot after it
+    // already in the past runs at once (Etl:CatchUpMissedRun).
+    internal const string LastScheduleTickKey = "etl.last_schedule_tick_utc";
+    // Etl:RedoInterruptedScheduledRun: one immediate redo between two clock ticks, so a run that keeps
+    // being interrupted is retried by the clock, not in a loop.
+    private bool _redoAllowed = true;
+    private bool _tickIsRedo;
+    internal Func<DateTimeOffset> Clock { get; init; } = static () => DateTimeOffset.UtcNow;
     internal string AgentVersion { get; init; } = ThisAssembly.Version;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -91,6 +100,17 @@ public sealed class EtlExtractionWorker(
             return false;
         }
 
+        if (scheduleSignal?.TryConsumeRedo() == true && etlOptions.Value.RedoInterruptedScheduledRun)
+        {
+            if (_redoAllowed)
+            {
+                _redoAllowed = false;
+                _tickIsRedo = true;
+                _nextScheduleTick = DateTimeOffset.MinValue;
+                logger.LogInformation("ETL_SCHEDULE_REDO — an interrupted scheduled run was closed; its work is redone now");
+            }
+            else logger.LogWarning("ETL_SCHEDULE_REDO_SKIPPED — a scheduled run was interrupted again before the next clock slot; the work waits for {NextRunUtc}", _nextScheduleTick);
+        }
         await EnsureScheduledRunAsync(cancellationToken).ConfigureAwait(false);
         var now = DateTimeOffset.UtcNow;
 
@@ -119,7 +139,10 @@ public sealed class EtlExtractionWorker(
         return false;
     }
 
-    /// <summary>When the first scheduled run of this process is due: now after an update, otherwise the next clock slot.</summary>
+    /// <summary>
+    /// When the first scheduled run of this process is due: now after an update or when a clock slot
+    /// passed while the agent was down (a reboot of the computer), otherwise the next clock slot.
+    /// </summary>
     internal async Task<DateTimeOffset> InitializeScheduleAsync(CancellationToken cancellationToken)
     {
         var afterUpdate = false;
@@ -129,22 +152,36 @@ public sealed class EtlExtractionWorker(
             afterUpdate = !string.Equals(recorded, JsonSerializer.Serialize(AgentVersion, JsonOptions), StringComparison.Ordinal);
             if (afterUpdate) _versionAwaitingRun = AgentVersion;
         }
-        _nextScheduleTick = etlOptions.Value.RunOnStartup || afterUpdate ? DateTimeOffset.UtcNow : NextScheduleTick(configuration.IntervalMinutes);
-        logger.LogInformation("ETL_SCHEDULE NextRunUtc={NextRunUtc} IntervalMinutes={IntervalMinutes} OffsetMinutes={OffsetMinutes} AfterUpdate={AfterUpdate}",
-            _nextScheduleTick, configuration.IntervalMinutes, etlOptions.Value.ScheduleOffsetMinutes, afterUpdate);
+        var next = NextScheduleTick(configuration.IntervalMinutes);
+        var missedSlot = false;
+        DateTimeOffset? lastTick = null;
+        if (etlOptions.Value.CatchUpMissedRun && etlOptions.Value.ScheduleOffsetMinutes >= 0
+            && await store.GetStateAsync(LastScheduleTickKey, cancellationToken).ConfigureAwait(false) is { } lastTickJson)
+        {
+            lastTick = JsonSerializer.Deserialize<DateTimeOffset>(lastTickJson, JsonOptions);
+            // The slot before the next one is already in the past; a tick older than it means that slot was missed.
+            missedSlot = lastTick < next.AddMinutes(-configuration.IntervalMinutes);
+        }
+        var reason = afterUpdate ? "after_update" : missedSlot ? "missed_slot" : etlOptions.Value.RunOnStartup ? "run_on_startup" : "clock";
+        _nextScheduleTick = reason == "clock" ? next : Clock();
+        logger.LogInformation("ETL_SCHEDULE NextRunUtc={NextRunUtc} Reason={Reason} IntervalMinutes={IntervalMinutes} OffsetMinutes={OffsetMinutes} LastRunUtc={LastRunUtc}",
+            _nextScheduleTick, reason, configuration.IntervalMinutes, etlOptions.Value.ScheduleOffsetMinutes, lastTick);
         return _nextScheduleTick;
     }
 
     // Pinned to the clock (ERP to-onec/0091): a restart does not move the runs.
     private DateTimeOffset NextScheduleTick(int intervalMinutes) =>
-        EtlSchedule.NextTick(DateTimeOffset.UtcNow, intervalMinutes, etlOptions.Value.ScheduleOffsetMinutes);
+        EtlSchedule.NextTick(Clock(), intervalMinutes, etlOptions.Value.ScheduleOffsetMinutes);
 
     private async Task EnsureScheduledRunAsync(CancellationToken cancellationToken)
     {
-        if (DateTimeOffset.UtcNow < _nextScheduleTick) return;
+        if (Clock() < _nextScheduleTick) return;
         // E3: version, entities and generation token come from ONE snapshot.
         var snapshot = configuration.Snapshot;
         _nextScheduleTick = NextScheduleTick(snapshot.IntervalMinutes);
+        if (!_tickIsRedo) _redoAllowed = true;
+        _tickIsRedo = false;
+        await store.SetStateAsync(LastScheduleTickKey, JsonSerializer.Serialize(Clock(), JsonOptions), cancellationToken).ConfigureAwait(false);
         if (_versionAwaitingRun is { } version)
         {
             await store.SetStateAsync(LastScheduledVersionKey, JsonSerializer.Serialize(version, JsonOptions), cancellationToken).ConfigureAwait(false);

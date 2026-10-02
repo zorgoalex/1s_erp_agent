@@ -24,7 +24,8 @@ public sealed class EtlUnknownOutcomeWorker(
     AgentRuntimeState state,
     IOptions<EtlOptions> etlOptions,
     IOptions<OnecOptions> onecOptions,
-    ILogger<EtlUnknownOutcomeWorker> logger) : BackgroundService
+    ILogger<EtlUnknownOutcomeWorker> logger,
+    EtlScheduleSignal? scheduleSignal = null) : BackgroundService
 {
     internal static TimeSpan Recheck { get; set; } = TimeSpan.FromSeconds(60);
     private readonly HashSet<Guid> _reportedStored = [];
@@ -94,6 +95,7 @@ public sealed class EtlUnknownOutcomeWorker(
                 case EtlAutoRecoveryResult.ScheduledReleased:
                     recovered++;
                     logger.LogWarning("ETL_UNKNOWN_OUTCOME_RESOLVED RunId={RunId} Batches={Batches} — not stored at ERP; the next scheduled run redoes the work", runId, sent.Count);
+                    scheduleSignal?.RequestRedo();
                     break;
                 case EtlAutoRecoveryResult.LimitReached:
                     if (_reportedStored.Add(runId))

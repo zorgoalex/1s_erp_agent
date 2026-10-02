@@ -128,6 +128,18 @@ public sealed class EtlOptions
     /// away. Later starts of the same version follow the clock.
     /// </summary>
     public bool RunAfterUpdate { get; init; } = true;
+    /// <summary>
+    /// The computer with 1C reboots (nightly at a fixed hour, sometimes during the day). When the agent
+    /// starts and finds that a clock slot passed while it was down, it runs the scheduled sync at once
+    /// instead of waiting for the next slot.
+    /// </summary>
+    public bool CatchUpMissedRun { get; init; } = true;
+    /// <summary>
+    /// When an interrupted scheduled run is closed automatically (reboot during extraction, or a batch
+    /// send ERP confirmed it did not store), its work is redone at once — at most once per clock slot —
+    /// instead of at the next slot.
+    /// </summary>
+    public bool RedoInterruptedScheduledRun { get; init; } = true;
     public int SafetyLagSeconds { get; init; } = 30;
     public int DefaultPageSize { get; init; } = 500;
     public int OverlapMinutes { get; init; } = 10;
