@@ -12,6 +12,8 @@ namespace ErpOnecAgent.Infrastructure.OneC;
 // to-erp/0098, to-onec/0088.
 //   GET objectchanges?from=<UTC>&to=<UTC>&limit=<1..2000>[&cursor=<c>]   (both bounds inclusive, to > from)
 //   200 → {protocolVersion:1, events:[{atUtc,eventKind,objectType,objectRef,userId|null,userName}], hasMore, nextCursor}
+// One request covers at most 31 days (the agent asks for one day). Only committed changes are returned;
+// a change whose transaction was still open when its second was read is picked up by the overlap.
 // The entity definition names this source by its path "ext:objectchanges"; its filter is
 // "from=yyyy-MM-ddTHH:mm:ssZ" — where a FULL read starts. An incremental read starts at the committed
 // watermark minus overlapMinutes (never before the filter's start) and ends at the run's upper bound.
@@ -99,7 +101,9 @@ public sealed class OnecObjectChangesClient(HttpClient httpClient, OnecAuthentic
         }
         if (items.Count > PageLimit) throw new InvalidDataException("objectchanges returned more events than the requested limit.");
         if (hasMore.ValueKind == JsonValueKind.False) return (items, null);
-        if (!root.TryGetProperty("nextCursor", out var next) || next.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(next.GetString()) || items.Count == 0)
+        // A page may be short or even empty and still have more: the server counts every log record
+        // towards its limits but returns only committed ones (Obmen to-svc/0054). The cursor must move.
+        if (!root.TryGetProperty("nextCursor", out var next) || next.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(next.GetString()))
             throw new InvalidDataException("objectchanges reported more pages without a usable cursor.");
         return (items, next.GetString());
     }

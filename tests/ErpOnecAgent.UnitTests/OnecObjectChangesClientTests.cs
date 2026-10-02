@@ -69,6 +69,20 @@ public sealed class OnecObjectChangesClientTests
     }
 
     [Fact]
+    public async Task An_empty_page_with_more_to_come_is_followed_by_its_cursor()
+    {
+        // The server counts uncommitted log records towards its limits but does not return them.
+        var handler = new Handler(request => request.RequestUri!.Query.Contains("cursor=", StringComparison.Ordinal)
+            ? Page(Event("2026-10-02T08:30:00Z"))
+            : Page(string.Empty, hasMore: true, next: "20261002081500-3"));
+
+        var rows = await ReadAsync(handler, Entity("from=2026-10-02T00:00:00Z"), null, Utc("2026-10-02T09:00:00Z"), full: true);
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Single(rows);
+    }
+
+    [Fact]
     public async Task Rows_carry_only_the_selected_fields_and_a_system_event_keeps_a_stable_key()
     {
         var handler = new Handler(_ => Page(Event("2026-10-02T08:00:00Z", userId: null)));
@@ -105,7 +119,7 @@ public sealed class OnecObjectChangesClientTests
 
     [Theory]
     [InlineData("""{"protocolVersion":2,"events":[],"hasMore":false}""")]
-    [InlineData("""{"protocolVersion":1,"events":[],"hasMore":true}""")]
+    [InlineData("""{"protocolVersion":1,"events":[],"hasMore":true}""")] // more pages, no cursor
     [InlineData("""{"protocolVersion":1,"events":[1],"hasMore":false}""")]
     [InlineData("""{"protocolVersion":1,"hasMore":false}""")]
     public async Task A_response_outside_the_contract_is_refused(string body)
