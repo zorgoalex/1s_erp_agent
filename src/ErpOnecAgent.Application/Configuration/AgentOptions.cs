@@ -115,6 +115,12 @@ public sealed class EtlOptions
     /// <see cref="EtlSchedule.Unaligned"/> (-1) keeps the old "start + N × interval" schedule.
     /// </summary>
     public int ScheduleOffsetMinutes { get; init; } = 1;
+    /// <summary>
+    /// User decision 2026-10-02: the first start of a new agent version runs the scheduled sync at
+    /// once instead of waiting for the next clock slot, so an update is checked on real data right
+    /// away. Later starts of the same version follow the clock.
+    /// </summary>
+    public bool RunAfterUpdate { get; init; } = true;
     public int SafetyLagSeconds { get; init; } = 30;
     public int DefaultPageSize { get; init; } = 500;
     public int OverlapMinutes { get; init; } = 10;

@@ -41,11 +41,16 @@ public sealed class EtlExtractionWorker(
     internal static TimeSpan AfterCheckRetryDelay = TimeSpan.FromSeconds(2);
     private readonly string _owner = $"{agentOptions.Value.AgentId}:extract:{Environment.ProcessId}";
     private DateTimeOffset _nextScheduleTick = DateTimeOffset.MinValue;
+    // The agent version whose first scheduled run is still owed (Etl:RunAfterUpdate); recorded in
+    // agent_state only when that run's tick fires, so a restart before it does not lose the run.
+    internal const string LastScheduledVersionKey = "etl.last_scheduled_agent_version";
+    private string? _versionAwaitingRun;
+    internal string AgentVersion { get; init; } = ThisAssembly.Version;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _nextScheduleTick = etlOptions.Value.RunOnStartup ? DateTimeOffset.UtcNow : NextScheduleTick(configuration.IntervalMinutes);
-        logger.LogInformation("ETL_SCHEDULE NextRunUtc={NextRunUtc} IntervalMinutes={IntervalMinutes} OffsetMinutes={OffsetMinutes}", _nextScheduleTick, configuration.IntervalMinutes, etlOptions.Value.ScheduleOffsetMinutes);
+        try { await InitializeScheduleAsync(stoppingToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -114,6 +119,22 @@ public sealed class EtlExtractionWorker(
         return false;
     }
 
+    /// <summary>When the first scheduled run of this process is due: now after an update, otherwise the next clock slot.</summary>
+    internal async Task<DateTimeOffset> InitializeScheduleAsync(CancellationToken cancellationToken)
+    {
+        var afterUpdate = false;
+        if (etlOptions.Value.RunAfterUpdate)
+        {
+            var recorded = await store.GetStateAsync(LastScheduledVersionKey, cancellationToken).ConfigureAwait(false);
+            afterUpdate = !string.Equals(recorded, JsonSerializer.Serialize(AgentVersion, JsonOptions), StringComparison.Ordinal);
+            if (afterUpdate) _versionAwaitingRun = AgentVersion;
+        }
+        _nextScheduleTick = etlOptions.Value.RunOnStartup || afterUpdate ? DateTimeOffset.UtcNow : NextScheduleTick(configuration.IntervalMinutes);
+        logger.LogInformation("ETL_SCHEDULE NextRunUtc={NextRunUtc} IntervalMinutes={IntervalMinutes} OffsetMinutes={OffsetMinutes} AfterUpdate={AfterUpdate}",
+            _nextScheduleTick, configuration.IntervalMinutes, etlOptions.Value.ScheduleOffsetMinutes, afterUpdate);
+        return _nextScheduleTick;
+    }
+
     // Pinned to the clock (ERP to-onec/0091): a restart does not move the runs.
     private DateTimeOffset NextScheduleTick(int intervalMinutes) =>
         EtlSchedule.NextTick(DateTimeOffset.UtcNow, intervalMinutes, etlOptions.Value.ScheduleOffsetMinutes);
@@ -124,6 +145,12 @@ public sealed class EtlExtractionWorker(
         // E3: version, entities and generation token come from ONE snapshot.
         var snapshot = configuration.Snapshot;
         _nextScheduleTick = NextScheduleTick(snapshot.IntervalMinutes);
+        if (_versionAwaitingRun is { } version)
+        {
+            await store.SetStateAsync(LastScheduledVersionKey, JsonSerializer.Serialize(version, JsonOptions), cancellationToken).ConfigureAwait(false);
+            _versionAwaitingRun = null;
+            logger.LogInformation("ETL_RUN_AFTER_UPDATE Version={Version} — the scheduled run starts now; the next one is at {NextRunUtc}", version, _nextScheduleTick);
+        }
         // D1 policy: an incremental read never establishes a domain, so the scheduled manifest
         // contains only entities whose baseline exists. An entity without one would make the
         // whole run BaselineRequired; it is reported instead until an explicit

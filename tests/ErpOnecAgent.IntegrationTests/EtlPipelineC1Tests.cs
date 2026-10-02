@@ -606,6 +606,44 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
 
     // ---------- P10: administrative commands ----------
 
+    // User decision 2026-10-02: an agent update is followed by a sync at once, not at the next clock slot.
+    [Fact]
+    public async Task The_first_start_of_a_new_agent_version_runs_the_scheduled_sync_at_once_and_later_starts_follow_the_clock()
+    {
+        var h = NewHarness(["clients"], runOnStartup: false);
+        h.OData.Rows["clients"] = [ClientRow("A1", "2026-09-19T09:50:00Z")];
+        var baselineRun = await ExtractBaselineAsync(h, "clients");
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal("succeeded", await RunStatusAsync(baselineRun));
+
+        // First start of this version: due now. The version is recorded only when the tick fires.
+        using (var first = h.NewExtractionWorker())
+        {
+            Assert.True(await first.InitializeScheduleAsync(CancellationToken.None) <= DateTimeOffset.UtcNow);
+            Assert.Null(await _store.GetStateAsync(EtlExtractionWorker.LastScheduledVersionKey, CancellationToken.None));
+            Assert.True(await first.RunOnceAsync(CancellationToken.None));
+            Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+            Assert.NotNull(await _store.GetStateAsync(EtlExtractionWorker.LastScheduledVersionKey, CancellationToken.None));
+        }
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+
+        // A restart of the same version waits for the clock.
+        using (var restarted = h.NewExtractionWorker())
+        {
+            Assert.True(await restarted.InitializeScheduleAsync(CancellationToken.None) > DateTimeOffset.UtcNow);
+            Assert.False(await restarted.RunOnceAsync(CancellationToken.None));
+            Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+        }
+
+        // The next version: due now again.
+        using var updated = h.NewExtractionWorker("99.0.0");
+        Assert.True(await updated.InitializeScheduleAsync(CancellationToken.None) <= DateTimeOffset.UtcNow);
+        Assert.True(await updated.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(3, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+    }
+
     // ERP to-onec/0092: start_full_sync for a just-published set arrived 10 s before its configuration.
     [Fact]
     public async Task P10_An_entity_published_moments_ago_is_found_by_refreshing_the_configuration_before_refusing()
@@ -938,7 +976,8 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         IEnumerable<long>? diskScript = null,
         int maxBatchUploadAttempts = 5,
         int maxRunCompletionAttempts = 20,
-        bool verifyFullReads = true)
+        bool verifyFullReads = true,
+        bool runOnStartup = true)
     {
         var databaseId = Guid.NewGuid();
         var exportEpoch = Guid.NewGuid();
@@ -957,7 +996,7 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         var etl = new EtlOptions
         {
             Enabled = true,
-            RunOnStartup = true,
+            RunOnStartup = runOnStartup,
             IntervalMinutes = 60,
             SafetyLagSeconds = 0,
             MaxConcurrentBatchUploads = 4,
@@ -1128,6 +1167,10 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         public EtlExtractionWorker NewExtractionWorker() => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
             NullLogger<EtlExtractionWorker>.Instance);
+
+        public EtlExtractionWorker NewExtractionWorker(string agentVersion) => new(
+            Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
+            NullLogger<EtlExtractionWorker>.Instance) { AgentVersion = agentVersion };
 
         public EtlUploadWorker NewUploadWorker() => new(
             Store, Spool, Erp, State, Etl, Agent, NullLogger<EtlUploadWorker>.Instance);
