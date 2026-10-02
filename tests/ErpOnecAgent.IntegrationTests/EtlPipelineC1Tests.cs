@@ -671,7 +671,12 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         using (var sameSlot = h.NewExtractionWorker(() => now))
         {
             Assert.Equal(new DateTimeOffset(2026, 10, 4, 0, 1, 0, TimeSpan.Zero), await sameSlot.InitializeScheduleAsync(CancellationToken.None));
+            // Idle passes run every 2 s: with nothing due they must not call 1C at all (stage 2026-10-03:
+            // the identity check on every pass made 43 000 requests a day).
+            var identityCalls = h.Identity.Calls;
             Assert.False(await sameSlot.RunOnceAsync(CancellationToken.None));
+            Assert.False(await sameSlot.RunOnceAsync(CancellationToken.None));
+            Assert.Equal(identityCalls, h.Identity.Calls);
         }
 
         // The nightly reboot: down at 00:00, back at 00:05 — the 00:01 slot was missed, run now.

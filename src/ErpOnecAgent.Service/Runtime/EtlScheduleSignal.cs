@@ -12,5 +12,7 @@ public sealed class EtlScheduleSignal
 
     public void RequestRedo() => Interlocked.Exchange(ref _redoRequested, 1);
 
+    public bool IsRedoRequested => Volatile.Read(ref _redoRequested) == 1;
+
     public bool TryConsumeRedo() => Interlocked.Exchange(ref _redoRequested, 0) == 1;
 }

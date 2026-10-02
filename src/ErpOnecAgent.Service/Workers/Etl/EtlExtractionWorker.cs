@@ -80,6 +80,18 @@ public sealed class EtlExtractionWorker(
     internal async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
         if (!etlOptions.Value.Enabled || !state.Snapshot.CanExtract) return false;
+        // An idle pass (every 2 s) stays local. Found on stage 2026-10-03: the identity check below
+        // ran on EVERY pass — 43 000 requests a day to the 1C HTTP service, each a 1C session and
+        // event-log records. 1C and the spool are touched only when there is something to do: the
+        // schedule tick is due, a redo was requested, or a job or a scheduled run waits.
+        if (Clock() < _nextScheduleTick && scheduleSignal?.IsRedoRequested != true)
+        {
+            var idleNow = DateTimeOffset.UtcNow;
+            var waiting = await store.GetDispatchableEtlJobsAsync(1, idleNow, cancellationToken).ConfigureAwait(false);
+            foreach (var quarantine in waiting.Quarantined)
+                logger.LogWarning("ETL_PENDING_RUN_QUARANTINE RunId={RunId} JobId={JobId} Code={Code}", quarantine.RunId, quarantine.JobId, quarantine.Code);
+            if (waiting.Jobs.Count == 0 && (await store.GetDueScheduledRunsAsync(1, idleNow, cancellationToken).ConfigureAwait(false)).Count == 0) return false;
+        }
         if (!DiskAllowsExtraction())
         {
             logger.LogWarning("DISK_WARNING ETL extraction deferred: free disk space would not keep the command reserve");
