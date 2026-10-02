@@ -109,6 +109,12 @@ public sealed class EtlOptions
     public bool Enabled { get; init; } = true;
     public bool RunOnStartup { get; init; }
     public int IntervalMinutes { get; init; } = 60;
+    /// <summary>
+    /// Scheduled runs are pinned to the clock: every interval counted from the Unix epoch plus this many
+    /// minutes (60 and 1 = minute :01 UTC of every hour), whenever the service was started.
+    /// <see cref="EtlSchedule.Unaligned"/> (-1) keeps the old "start + N × interval" schedule.
+    /// </summary>
+    public int ScheduleOffsetMinutes { get; init; } = 1;
     public int SafetyLagSeconds { get; init; } = 30;
     public int DefaultPageSize { get; init; } = 500;
     public int OverlapMinutes { get; init; } = 10;

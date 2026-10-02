@@ -56,7 +56,7 @@ public sealed partial class SqliteAgentStore
         ArgumentOutOfRangeException.ThrowIfLessThan(maxChain, 1);
         ArgumentException.ThrowIfNullOrWhiteSpace(remoteVerification);
         return AutoRecoverRunAsync(runId, new RecoveryCause(UnknownOutcomeRecoveryOperator, remoteVerification, "UPLOAD_OUTCOME_UNKNOWN",
-            "A batch send had an unknown outcome; ERP confirmed it did not store the batch and the work was re-queued as a new run."),
+            "A batch send had an unknown outcome; ERP confirmed it did not store the batch."),
             maxChain, nowUtc, currentSourceNamespace, cancellationToken);
     }
 
@@ -121,7 +121,7 @@ public sealed partial class SqliteAgentStore
         // A04b: ERP knows this run — queue the closing complete in the same commit, so ERP closes
         // the run at once instead of abandoning it after 24 h.
         var notice = await EnqueueInterruptionNoticeAsync(connection, transaction, runId, job?.CommandId, currentSourceNamespace, nowUtc, now,
-            RunInterruptedCode, cause.NoticeMessage, preferEntityFailure: false, cancellationToken).ConfigureAwait(false);
+            RunInterruptedCode, cause.NoticeMessage + (job is null ? ScheduledRedoMessage : RequeuedMessage), preferEntityFailure: false, cancellationToken).ConfigureAwait(false);
 
         if (job is null)
         {
@@ -159,7 +159,11 @@ public sealed partial class SqliteAgentStore
     }
 
     internal const string RunInterruptedCode = "RUN_INTERRUPTED";
-    private const string RunInterruptedMessage = "The agent process stopped during extraction; the work was re-queued as a new run.";
+    private const string RunInterruptedMessage = "The agent process stopped during extraction.";
+    // What happens to the work (ERP to-onec/0091): a manual run is re-queued at once, a scheduled
+    // run has no job — nothing is queued, the next scheduled run reads the same changes.
+    private const string RequeuedMessage = " The work was re-queued as a new run.";
+    private const string ScheduledRedoMessage = " The next scheduled run redoes the work.";
 
     // complete v2 for an interrupted run (to-onec/0049, 0051): partial_success, EVERY frozen entity
     // of the run failed RUN_INTERRUPTED (so ERP publishes none of them; an entity never begun is

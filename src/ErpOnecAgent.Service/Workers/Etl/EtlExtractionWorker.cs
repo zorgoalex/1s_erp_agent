@@ -44,7 +44,8 @@ public sealed class EtlExtractionWorker(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        _nextScheduleTick = etlOptions.Value.RunOnStartup ? DateTimeOffset.UtcNow : DateTimeOffset.UtcNow.AddMinutes(configuration.IntervalMinutes);
+        _nextScheduleTick = etlOptions.Value.RunOnStartup ? DateTimeOffset.UtcNow : NextScheduleTick(configuration.IntervalMinutes);
+        logger.LogInformation("ETL_SCHEDULE NextRunUtc={NextRunUtc} IntervalMinutes={IntervalMinutes} OffsetMinutes={OffsetMinutes}", _nextScheduleTick, configuration.IntervalMinutes, etlOptions.Value.ScheduleOffsetMinutes);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -113,12 +114,16 @@ public sealed class EtlExtractionWorker(
         return false;
     }
 
+    // Pinned to the clock (ERP to-onec/0091): a restart does not move the runs.
+    private DateTimeOffset NextScheduleTick(int intervalMinutes) =>
+        EtlSchedule.NextTick(DateTimeOffset.UtcNow, intervalMinutes, etlOptions.Value.ScheduleOffsetMinutes);
+
     private async Task EnsureScheduledRunAsync(CancellationToken cancellationToken)
     {
         if (DateTimeOffset.UtcNow < _nextScheduleTick) return;
         // E3: version, entities and generation token come from ONE snapshot.
         var snapshot = configuration.Snapshot;
-        _nextScheduleTick = DateTimeOffset.UtcNow.AddMinutes(snapshot.IntervalMinutes);
+        _nextScheduleTick = NextScheduleTick(snapshot.IntervalMinutes);
         // D1 policy: an incremental read never establishes a domain, so the scheduled manifest
         // contains only entities whose baseline exists. An entity without one would make the
         // whole run BaselineRequired; it is reported instead until an explicit
