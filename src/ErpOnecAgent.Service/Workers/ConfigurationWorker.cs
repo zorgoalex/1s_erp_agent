@@ -6,8 +6,11 @@ using ErpOnecAgent.Service.Runtime;
 
 namespace ErpOnecAgent.Service.Workers;
 
-public sealed class ConfigurationWorker(IErpClient erp, IAgentStore store, ErpSessionManager sessions, DynamicConfigurationState configuration, AgentRuntimeState runtime, ILogger<ConfigurationWorker> logger) : BackgroundService
+public sealed class ConfigurationWorker(IErpClient erp, IAgentStore store, ErpSessionManager sessions, DynamicConfigurationState configuration, AgentRuntimeState runtime, ILogger<ConfigurationWorker> logger, ConfigurationRefreshGate? refresh = null) : BackgroundService
 {
+    private static readonly TimeSpan PollDelay = TimeSpan.FromMinutes(1);
+    private readonly ConfigurationRefreshGate _refresh = refresh ?? new ConfigurationRefreshGate();
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -20,6 +23,7 @@ public sealed class ConfigurationWorker(IErpClient erp, IAgentStore store, ErpSe
                 continue;
             }
             RemoteConfigurationResponseHolder? pending = null;
+            var pass = _refresh.BeginPass();
             try
             {
                 await sessions.GetSessionAsync(stoppingToken).ConfigureAwait(false);
@@ -57,7 +61,9 @@ public sealed class ConfigurationWorker(IErpClient erp, IAgentStore store, ErpSe
                 if (pending is null) logger.LogWarning(ex, "CONFIG_FETCH_FAILED");
                 else logger.LogWarning(ex, "CONFIG_REJECTED Version={ConfigVersion} Reason={Reason}", pending.Version, RejectionReason(ex));
             }
-            await Task.Delay(TimeSpan.FromMinutes(1), stoppingToken).ConfigureAwait(false);
+            finally { _refresh.EndPass(pass); }
+            // The poll delay ends early when a command asked for a refresh (an entity it does not know).
+            await _refresh.WaitForNextPassAsync(PollDelay, stoppingToken).ConfigureAwait(false);
         }
     }
 

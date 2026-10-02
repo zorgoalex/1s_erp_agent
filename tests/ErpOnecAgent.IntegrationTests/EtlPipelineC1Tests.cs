@@ -606,6 +606,62 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
 
     // ---------- P10: administrative commands ----------
 
+    // ERP to-onec/0092: start_full_sync for a just-published set arrived 10 s before its configuration.
+    [Fact]
+    public async Task P10_An_entity_published_moments_ago_is_found_by_refreshing_the_configuration_before_refusing()
+    {
+        var h = NewHarness(["clients"]);
+        var current = h.Configuration.Snapshot;
+        var refresher = new PublishingRefresher(() => h.Configuration.Publish(h.Configuration.Prepare(current.Version + 1, new RemoteAgentConfiguration
+        {
+            CommandTypes = [.. current.CommandTypes],
+            EtlEntities = [.. current.Entities, current.Entities[0] with { EntityCode = "bogus" }],
+            EtlIntervalMinutes = current.IntervalMinutes
+        }), h.State));
+        h.Refresher = refresher;
+        var command = MakeCommand("start_full_sync", new { entities = BogusOnly });
+        await _store.StoreCommandAsync(command, DateTimeOffset.UtcNow, CancellationToken.None);
+
+        await DriveAdminAsync(h, await ReadyForAsync(command.CommandId));
+
+        var result = await ResultForAsync(command.CommandId);
+        Assert.Equal("succeeded", result.GetProperty("status").GetString());
+        Assert.Equal(1, refresher.Calls);
+        // The job is frozen on the refreshed configuration, not on the one the command first met.
+        Assert.Equal(current.Version + 1, await ScalarAsync("SELECT configuration_version FROM etl_jobs"));
+    }
+
+    [Fact]
+    public async Task P10_An_entity_still_unknown_after_the_refresh_is_refused_and_a_known_one_asks_for_no_refresh()
+    {
+        var h = NewHarness(["clients"]);
+        var refresher = new PublishingRefresher(static () => { });
+        h.Refresher = refresher;
+        var unknown = MakeCommand("start_full_sync", new { entities = BogusOnly });
+        await _store.StoreCommandAsync(unknown, DateTimeOffset.UtcNow, CancellationToken.None);
+
+        await DriveAdminAsync(h, await ReadyForAsync(unknown.CommandId));
+
+        Assert.Equal("ENTITY_UNKNOWN", (await ResultForAsync(unknown.CommandId)).GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal(1, refresher.Calls);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM etl_jobs"));
+
+        await AcceptFullSyncAsync(h, "clients");
+        Assert.Equal(1, refresher.Calls);
+    }
+
+    private sealed class PublishingRefresher(Action publish) : IConfigurationRefresher
+    {
+        public int Calls { get; private set; }
+
+        public Task<bool> RefreshAsync(CancellationToken cancellationToken)
+        {
+            Calls++;
+            publish();
+            return Task.FromResult(true);
+        }
+    }
+
     [Fact]
     public async Task P10_Start_full_sync_with_an_unknown_entity_is_business_error_entity_unknown()
     {
@@ -1079,11 +1135,15 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         public EtlCompletionWorker NewCompletionWorker() => new(
             Store, Erp, State, Etl, Agent, NullLogger<EtlCompletionWorker>.Instance);
 
+        /// <summary>Set by a test: what a configuration refresh asked for by a command does.</summary>
+        public IConfigurationRefresher? Refresher { get; set; }
+
         public CommandExecutionWorker NewCommandWorker() => new(
             Store, Onec, new FakeOnecHealth(), Configuration, State, Pause,
             new DiagnosticsCollector(Store, Agent, Options.Create(new ErpOptions { RequireClientCertificate = false }), OnecOptions),
             Options.Create(new CommandOptions { MaxConcurrency = 4, MaxOperationalAttempts = 12, SupportedTypes = AdministrativeTypes }),
-            NullLogger<CommandExecutionWorker>.Instance);
+            NullLogger<CommandExecutionWorker>.Instance,
+            refresher: Refresher);
 
         public void Dispose() => Pause.Dispose();
     }

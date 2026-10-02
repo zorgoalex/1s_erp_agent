@@ -21,7 +21,8 @@ public sealed class CommandExecutionWorker(
     DiagnosticsCollector diagnostics,
     IOptions<CommandOptions> options,
     ILogger<CommandExecutionWorker> logger,
-    CommandWorkSignals? signals = null) : BackgroundService
+    CommandWorkSignals? signals = null,
+    IConfigurationRefresher? refresher = null) : BackgroundService
 {
     // Fallback re-check: retry/not-before times and rows found without a signal.
     private static readonly TimeSpan IdleRecheck = TimeSpan.FromMilliseconds(250);
@@ -169,6 +170,18 @@ public sealed class CommandExecutionWorker(
         else
         {
             var unknown = requested.Where(code => !enabled.Any(entity => entity.EntityCode == code)).ToArray();
+            // ERP may have published the entity moments ago (to-onec/0092: the command arrived 10 s
+            // before its configuration): fetch the configuration once before refusing.
+            if (unknown.Length > 0 && refresher is not null)
+            {
+                var before = snapshot.Version;
+                var refreshed = await refresher.RefreshAsync(cancellationToken).ConfigureAwait(false);
+                snapshot = configuration.Snapshot;
+                enabled = snapshot.Entities.Where(static entity => entity.Enabled).ToArray();
+                unknown = requested.Where(code => !enabled.Any(entity => entity.EntityCode == code)).ToArray();
+                logger.LogInformation("CONFIG_REFRESHED_FOR_COMMAND CommandId={CommandId} Refreshed={Refreshed} VersionBefore={VersionBefore} Version={ConfigVersion} StillUnknown={StillUnknown}",
+                    command.CommandId, refreshed, before, snapshot.Version, unknown.Length);
+            }
             if (unknown.Length > 0)
             {
                 await SaveErrorAsync(command, claimOwner, CommandStatus.BusinessFailedLocal, "ENTITY_UNKNOWN", $"Not an enabled configured entity: {string.Join(", ", unknown)}.", false, cancellationToken).ConfigureAwait(false);
