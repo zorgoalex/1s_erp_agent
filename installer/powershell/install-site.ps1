@@ -123,6 +123,13 @@ foreach ($check in @(
     @{ Name = 'ERP (mTLS session)'; Argument = '--test-erp' })) {
     Step "Checking $($check.Name)"
     $result = Invoke-Agent $exe @($check.Argument)
+    # The first request to a 1C base that is not running yet starts it and can take more than a
+    # minute, longer than the agent's health timeout: give 1C a few more tries before giving up.
+    for ($try = 1; $result.Code -ne 0 -and $check.Argument -eq '--test-onec' -and $try -le 10; $try++) {
+        Step "  1C has not answered yet, trying again ($try of 10)"
+        Start-Sleep -Seconds 30
+        $result = Invoke-Agent $exe @($check.Argument)
+    }
     if ($result.Code -ne 0) { throw "Check failed: $($check.Name) - $($result.Output). The service is installed but NOT started. Fix the cause and run this script again." }
     Step "  $($result.Output)"
 }

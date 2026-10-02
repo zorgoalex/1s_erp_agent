@@ -61,7 +61,8 @@ $credential = Import-Clixml -LiteralPath (Join-Path (Resolve-Path -LiteralPath $
 $network = $credential.GetNetworkCredential()
 $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($network.UserName + ':' + $network.Password))
 $identityUrl = ([string]$site.OneC.CommandApiBaseUrl).TrimEnd('/') + '/identity'
-$identity = Invoke-RestMethod -Uri $identityUrl -Headers @{ Authorization = "Basic $basic" } -TimeoutSec 60 -UseBasicParsing
+# The first request to a freshly published 1C base can take more than a minute (it starts the base).
+$identity = Invoke-RestMethod -Uri $identityUrl -Headers @{ Authorization = "Basic $basic" } -TimeoutSec 300 -UseBasicParsing
 if ([string]$identity.state -ne 'ready') { throw "The 1C base identity is not initialised (state '$($identity.state)'). The 1C side must initialise it first." }
 $binding = [pscustomobject]@{
     DatabaseId = [string]$identity.databaseId
