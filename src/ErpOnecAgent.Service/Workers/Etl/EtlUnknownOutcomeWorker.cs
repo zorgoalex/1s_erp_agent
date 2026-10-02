@@ -58,12 +58,17 @@ public sealed class EtlUnknownOutcomeWorker(
             var sent = (await store.GetUnacknowledgedRunBatchesAsync(runId, cancellationToken).ConfigureAwait(false))
                 .Where(static batch => batch.SendAttempts > 0).ToList();
             var stored = new List<Guid>();
+            var storedInvalid = new List<Guid>();
             var lookupFailed = false;
             foreach (var batch in sent)
             {
                 try
                 {
-                    if ((await erp.GetBatchStatusAsync(batch.BatchId, cancellationToken).ConfigureAwait(false)).Stored) stored.Add(batch.BatchId);
+                    var remote = await erp.GetBatchStatusAsync(batch.BatchId, cancellationToken).ConfigureAwait(false);
+                    if (!remote.Stored) continue;
+                    stored.Add(batch.BatchId);
+                    // What ERP holds must be the batch as sent: a failed checksum is not an acknowledgement.
+                    if (remote.Acknowledgement is not { ChecksumValid: true }) storedInvalid.Add(batch.BatchId);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception ex)
@@ -75,26 +80,31 @@ public sealed class EtlUnknownOutcomeWorker(
                 }
             }
             if (lookupFailed) continue;
-            if (stored.Count > 0)
+            if (stored.Count > 0 && (storedInvalid.Count > 0 || !etlOptions.Value.RecoverStoredUnknownOutcome))
             {
                 if (_reportedStored.Add(runId))
-                    logger.LogError("ETL_UNKNOWN_OUTCOME_STORED RunId={RunId} Stored={Stored} — ERP stored a batch whose send outcome was unknown; manual resolution (R1) required", runId, string.Join(',', stored));
+                    logger.LogError("ETL_UNKNOWN_OUTCOME_STORED RunId={RunId} Stored={Stored} ChecksumInvalid={ChecksumInvalid} — ERP stored a batch whose send outcome was unknown; manual resolution (R1) required",
+                        runId, string.Join(',', stored), string.Join(',', storedInvalid));
                 continue;
             }
 
-            var verification = $"agent A05 at {DateTimeOffset.UtcNow:O}: GET etl/batches — none of the {sent.Count} sent batch(es) is stored at ERP"
-                + (sent.Count > 0 ? $" ({string.Join(',', sent.Select(static batch => batch.BatchId.ToString("D")))})" : string.Empty);
+            var ids = string.Join(',', sent.Select(static batch => batch.BatchId.ToString("D")));
+            var verification = stored.Count > 0
+                ? $"agent A05 at {DateTimeOffset.UtcNow:O}: GET etl/batches — {stored.Count} of the {sent.Count} sent batch(es) is stored at ERP with a valid checksum ({string.Join(',', stored)}); the answer to the upload was lost. Nothing is re-sent; the run is closed as interrupted with the stored batch(es) counted as acknowledged"
+                : $"agent A05 at {DateTimeOffset.UtcNow:O}: GET etl/batches — none of the {sent.Count} sent batch(es) is stored at ERP" + (sent.Count > 0 ? $" ({ids})" : string.Empty);
             var currentNamespace = ErpOnecAgent.Application.Etl.OnecSourceBinding.TryCreate(onecOptions.Value.SourceBinding, out _)?.SourceNamespace;
-            var outcome = await store.RecoverVerifiedUnknownOutcomeRunAsync(runId, verification, maxChain, DateTimeOffset.UtcNow, cancellationToken, currentNamespace).ConfigureAwait(false);
+            var outcome = await store.RecoverVerifiedUnknownOutcomeRunAsync(runId, verification, maxChain, DateTimeOffset.UtcNow, cancellationToken, currentNamespace, stored.Count).ConfigureAwait(false);
+            if (stored.Count > 0 && outcome.Result is EtlAutoRecoveryResult.Requeued or EtlAutoRecoveryResult.ScheduledReleased)
+                logger.LogWarning("ETL_UNKNOWN_OUTCOME_STORED_RESOLVED RunId={RunId} Stored={Stored} — the upload answer was lost but ERP holds the batch; the run is closed as interrupted and its work redone", runId, string.Join(',', stored));
             switch (outcome.Result)
             {
                 case EtlAutoRecoveryResult.Requeued:
                     recovered++;
-                    logger.LogWarning("ETL_UNKNOWN_OUTCOME_RECOVERED RunId={RunId} NewRunId={NewRunId} Attempt={Attempt} Max={Max} Batches={Batches} — not stored at ERP; work re-queued", runId, outcome.NewRunId, outcome.Attempt, maxChain, sent.Count);
+                    logger.LogWarning("ETL_UNKNOWN_OUTCOME_RECOVERED RunId={RunId} NewRunId={NewRunId} Attempt={Attempt} Max={Max} Batches={Batches} — verified at ERP; work re-queued", runId, outcome.NewRunId, outcome.Attempt, maxChain, sent.Count);
                     break;
                 case EtlAutoRecoveryResult.ScheduledReleased:
                     recovered++;
-                    logger.LogWarning("ETL_UNKNOWN_OUTCOME_RESOLVED RunId={RunId} Batches={Batches} — not stored at ERP; the next scheduled run redoes the work", runId, sent.Count);
+                    logger.LogWarning("ETL_UNKNOWN_OUTCOME_RESOLVED RunId={RunId} Batches={Batches} — verified at ERP; the next scheduled run redoes the work", runId, sent.Count);
                     scheduleSignal?.RequestRedo();
                     break;
                 case EtlAutoRecoveryResult.LimitReached:

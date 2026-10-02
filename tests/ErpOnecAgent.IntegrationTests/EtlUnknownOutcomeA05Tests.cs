@@ -75,12 +75,36 @@ public sealed class EtlUnknownOutcomeA05Tests : IAsyncLifetime
         Assert.NotNull(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
     }
 
+    // Stage run c499c546 (2026-10-02 20:02 UTC): the connection broke during an upload, ERP had stored the batch.
     [Fact]
-    public async Task A_batch_erp_did_store_is_left_for_the_operator()
+    public async Task A_batch_erp_did_store_closes_the_run_as_interrupted_counts_it_as_acknowledged_and_requeues_the_work()
+    {
+        var (runId, batchId) = await RunBlockedByA502Async();
+        // ERP knows the run: it accepted the command result that carries the run id.
+        await ExecuteSqlAsync("UPDATE results_outbox SET status='acknowledged' WHERE command_id=(SELECT command_id FROM etl_jobs WHERE run_id=$run);", ("$run", runId.ToString("D")));
+
+        Assert.Equal(1, await Worker(new LookupErp { [batchId] = true }).RunOnceAsync(CancellationToken.None));
+
+        Assert.NotNull(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
+        Assert.Contains("is stored at ERP with a valid checksum", await ScalarStringAsync($"SELECT remote_verification FROM etl_run_resolutions WHERE run_id='{runId:D}'"), StringComparison.Ordinal);
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM etl_runs WHERE status='pending'"));
+        // Nothing is re-sent and the batch is not resurrected locally.
+        Assert.NotEqual("acknowledged", await ScalarStringAsync($"SELECT status FROM etl_batches WHERE batch_id='{batchId:D}'"));
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM etl_batches WHERE status IN ('ready','uploading')"));
+        // The closing complete matches what ERP holds.
+        using var notice = JsonDocument.Parse((await ScalarStringAsync($"SELECT payload_json FROM etl_run_interruption_notices WHERE run_id='{runId:D}'"))!);
+        Assert.Equal(1, notice.RootElement.GetProperty("batchesAcknowledged").GetInt64());
+        Assert.Equal("partial_success", notice.RootElement.GetProperty("status").GetString());
+        Assert.All(notice.RootElement.GetProperty("entities").EnumerateArray(), static entity => Assert.Equal("RUN_INTERRUPTED", entity.GetProperty("errorCode").GetString()));
+    }
+
+    [Fact]
+    public async Task A_stored_batch_with_a_failed_checksum_or_with_the_recovery_switched_off_is_left_for_the_operator()
     {
         var (runId, batchId) = await RunBlockedByA502Async();
 
-        Assert.Equal(0, await Worker(new LookupErp { [batchId] = true }).RunOnceAsync(CancellationToken.None));
+        Assert.Equal(0, await Worker(new LookupErp { [batchId] = true, ChecksumValid = false }).RunOnceAsync(CancellationToken.None));
+        Assert.Equal(0, await Worker(new LookupErp { [batchId] = true }, new EtlOptions { RecoverStoredUnknownOutcome = false }).RunOnceAsync(CancellationToken.None));
 
         Assert.Null(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
         Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM etl_runs WHERE status='pending'"));
@@ -139,8 +163,14 @@ public sealed class EtlUnknownOutcomeA05Tests : IAsyncLifetime
 
     // ---------- helpers ----------
 
-    private EtlUnknownOutcomeWorker Worker(LookupErp erp) => new(_store, erp, new ErpOnecAgent.Service.Runtime.AgentRuntimeState(),
-        Options.Create(new EtlOptions()), Options.Create(new OnecOptions()), NullLogger<EtlUnknownOutcomeWorker>.Instance);
+    private EtlUnknownOutcomeWorker Worker(LookupErp erp, EtlOptions? options = null) => new(_store, erp, new ErpOnecAgent.Service.Runtime.AgentRuntimeState(),
+        Options.Create(options ?? new EtlOptions()), Options.Create(new OnecOptions { SourceBinding = Binding }), NullLogger<EtlUnknownOutcomeWorker>.Instance);
+
+    // The identity the closing complete carries when the run recorded none.
+    private static readonly OnecSourceBindingOptions Binding = new()
+    {
+        DatabaseId = "11111111-1111-1111-1111-111111111111", ExportEpoch = "22222222-2222-2222-2222-222222222222", Environment = "test", ODataEndpoint = "https://onec.example.test/odata"
+    };
 
     // A manual run whose first batch upload got a 502 while extraction was still going on (stage run d8975893).
     private async Task<(Guid RunId, Guid BatchId)> RunBlockedByA502Async()
@@ -167,13 +197,14 @@ public sealed class EtlUnknownOutcomeA05Tests : IAsyncLifetime
         public List<Guid> Asked { get; } = [];
         public Exception? Failure { get; set; }
         public bool this[Guid batchId] { set => _stored[batchId] = value; }
+        public bool ChecksumValid { get; set; } = true;
 
         public Task<EtlBatchRemoteStatus> GetBatchStatusAsync(Guid batchId, CancellationToken cancellationToken)
         {
             if (Failure is not null) return Task.FromException<EtlBatchRemoteStatus>(Failure);
             Asked.Add(batchId);
             return Task.FromResult(new EtlBatchRemoteStatus(_stored[batchId],
-                _stored[batchId] ? new ErpOnecAgent.Contracts.Erp.BatchAcknowledgement(batchId, "acknowledged", 2, true, DateTimeOffset.UtcNow) : null));
+                _stored[batchId] ? new ErpOnecAgent.Contracts.Erp.BatchAcknowledgement(batchId, "acknowledged", 2, ChecksumValid, DateTimeOffset.UtcNow) : null));
         }
 
         public Task<ErpOnecAgent.Contracts.Erp.SessionStartResponse> StartSessionAsync(ErpOnecAgent.Contracts.Erp.SessionStartRequest request, CancellationToken cancellationToken) => throw new NotSupportedException();

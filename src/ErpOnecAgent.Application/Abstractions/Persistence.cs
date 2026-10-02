@@ -235,8 +235,13 @@ public interface IAgentStore
     /// with <paramref name="remoteVerification"/> recorded, a manual job re-queued (bounded chain),
     /// a scheduled run's key released — in ONE commit. A run no longer blocked for that reason is
     /// refused (RunNotResolvable).
+    /// <para><paramref name="batchesStoredAtErp"/> (stage run c499c546, 2026-10-02: the answer to an
+    /// upload was lost but ERP had stored the batch): the number of this run's sent batches ERP
+    /// confirmed it holds. They are never re-sent and stay quarantined locally; the run is closed the
+    /// same way, and its closing complete counts them in batchesAcknowledged so it matches what ERP
+    /// has. ERP publishes nothing of an interrupted run, so the stored batch is discarded with it.</para>
     /// </summary>
-    Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null) =>
+    Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null, int batchesStoredAtErp = 0) =>
         throw new NotSupportedException("This store does not support A05 verification.");
 
     /// <summary>A06: unresolved runs blocked at completion with COMPLETION_ATTEMPTS_EXHAUSTED, RUN_GENERATION_CLOSED or RUN_UNKNOWN. Read-only.</summary>

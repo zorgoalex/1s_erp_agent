@@ -51,18 +51,23 @@ public sealed partial class SqliteAgentStore
     }
 
     /// <inheritdoc cref="IAgentStore.RecoverVerifiedUnknownOutcomeRunAsync"/>
-    public Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null)
+    public Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null, int batchesStoredAtErp = 0)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxChain, 1);
+        ArgumentOutOfRangeException.ThrowIfNegative(batchesStoredAtErp);
         ArgumentException.ThrowIfNullOrWhiteSpace(remoteVerification);
         return AutoRecoverRunAsync(runId, new RecoveryCause(UnknownOutcomeRecoveryOperator, remoteVerification, "UPLOAD_OUTCOME_UNKNOWN",
-            "A batch send had an unknown outcome; ERP confirmed it did not store the batch."),
+            batchesStoredAtErp == 0
+                ? "A batch send had an unknown outcome; ERP confirmed it did not store the batch."
+                : "A batch send had an unknown outcome: the answer was lost, ERP confirmed it stored the batch. The run was cut short and is closed without being completed.",
+            batchesStoredAtErp),
             maxChain, nowUtc, currentSourceNamespace, cancellationToken);
     }
 
     // Why a run is recovered: the blocking code it must still carry, who resolves it with what
-    // verification, and the message of its closing complete.
-    private sealed record RecoveryCause(string Operator, string Verification, string ConflictCode, string NoticeMessage);
+    // verification, the message of its closing complete, and how many of its batches ERP holds
+    // although the agent never saw their acknowledgement.
+    private sealed record RecoveryCause(string Operator, string Verification, string ConflictCode, string NoticeMessage, int StoredAtErp = 0);
 
     private static readonly RecoveryCause InterruptedCause = new(AutoRecoveryOperator, AutoRecoveryVerification, "INTERRUPTED_NO_CHECKPOINT", RunInterruptedMessage);
 
@@ -121,7 +126,7 @@ public sealed partial class SqliteAgentStore
         // A04b: ERP knows this run — queue the closing complete in the same commit, so ERP closes
         // the run at once instead of abandoning it after 24 h.
         var notice = await EnqueueInterruptionNoticeAsync(connection, transaction, runId, job?.CommandId, currentSourceNamespace, nowUtc, now,
-            RunInterruptedCode, cause.NoticeMessage + (job is null ? ScheduledRedoMessage : RequeuedMessage), preferEntityFailure: false, cancellationToken).ConfigureAwait(false);
+            RunInterruptedCode, cause.NoticeMessage + (job is null ? ScheduledRedoMessage : RequeuedMessage), preferEntityFailure: false, cancellationToken, cause.StoredAtErp).ConfigureAwait(false);
 
         if (job is null)
         {
@@ -174,10 +179,12 @@ public sealed partial class SqliteAgentStore
     // (e.g. DOMAIN_CHANGED at Begin) and falls back to the run code; an interrupted run reports
     // RUN_INTERRUPTED for every entity.
     internal static async Task<bool> EnqueueInterruptionNoticeAsync(SqliteConnection connection, SqliteTransaction transaction, Guid runId, string? jobCommandId,
-        string? currentSourceNamespace, DateTimeOffset nowUtc, string now, string code, string message, bool preferEntityFailure, CancellationToken cancellationToken)
+        string? currentSourceNamespace, DateTimeOffset nowUtc, string now, string code, string message, bool preferEntityFailure, CancellationToken cancellationToken, int storedAtErp = 0)
     {
         var runText = runId.ToString("D");
-        var acknowledged = await ScalarLongAsync(connection, transaction,
+        // storedAtErp: batches ERP confirmed it holds although their acknowledgement never arrived —
+        // ERP counts them, so the closing complete must too (and ERP then knows the run).
+        var acknowledged = storedAtErp + await ScalarLongAsync(connection, transaction,
             "SELECT COUNT(*) FROM etl_batches WHERE run_id=$run AND status IN ('acknowledged','deleted');",
             cancellationToken, ("$run", runText)).ConfigureAwait(false);
         var resultDelivered = jobCommandId is not null && await ScalarLongAsync(connection, transaction,

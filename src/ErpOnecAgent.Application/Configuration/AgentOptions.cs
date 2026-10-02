@@ -171,6 +171,13 @@ public sealed class EtlOptions
     /// run then waits for a manual R1 as before).
     /// </summary>
     public int MaxAutoRecoveries { get; init; } = 3;
+    /// <summary>
+    /// A05, the "stored" case (stage run c499c546, 2026-10-02): the answer to a batch upload was lost
+    /// but ERP confirms it stored the batch. true (default): the run is closed as interrupted — the
+    /// stored batch counted as acknowledged, never re-sent — and its work redone, like the "not
+    /// stored" case. false: the run is left blocked for the operator (R1), as before 1.3.6.
+    /// </summary>
+    public bool RecoverStoredUnknownOutcome { get; init; } = true;
 
     /// <summary>
     /// A06: how many times a run blocked COMPLETION_ATTEMPTS_EXHAUSTED is reopened (same stored
