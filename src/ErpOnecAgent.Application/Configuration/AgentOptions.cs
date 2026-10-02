@@ -26,6 +26,13 @@ public sealed class ErpOptions
     public bool RequireClientCertificate { get; init; } = true;
     public bool AllowInsecureLoopbackForTesting { get; init; }
     public int RequestTimeoutSeconds { get; init; } = 60;
+    /// <summary>
+    /// How long one ordinary ERP call (heartbeat, session, configuration, command result) may wait for
+    /// an answer. 30 s by agreement with ERP (to-onec/0101): its backend can be silent for some seconds
+    /// right after a run completes, and 10 s made the heartbeat fail and the session reconnect. ERP
+    /// calls the agent silent only after 180 s, so this does not delay any alert.
+    /// </summary>
+    public int AttemptTimeoutSeconds { get; init; } = 30;
     /// <summary>Budget of one ETL transfer call (batch upload up to 100 MB, run completion). Single attempt, never retried.</summary>
     public int TransferTimeoutSeconds { get; init; } = 300;
 }

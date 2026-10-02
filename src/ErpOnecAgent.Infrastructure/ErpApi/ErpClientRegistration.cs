@@ -59,6 +59,12 @@ public static class ErpClientRegistration
     /// <summary>HttpClient timeout = total + margin. Strictly greater than the total budget.</summary>
     public static TimeSpan LongPollHttpClientTimeout(ErpOptions options) => LongPollTotalTimeout(options) + LongPollMargin;
 
+    /// <summary>One ordinary ERP call (heartbeat, session, configuration, results): Erp:AttemptTimeoutSeconds.</summary>
+    public static TimeSpan OrdinaryAttemptTimeout(ErpOptions options) => TimeSpan.FromSeconds(options.AttemptTimeoutSeconds);
+
+    /// <summary>All attempts of one ordinary call (only safe methods are retried): the HttpClient budget.</summary>
+    public static TimeSpan OrdinaryTotalTimeout(ErpOptions options) => TimeSpan.FromSeconds(Math.Max(options.RequestTimeoutSeconds, options.AttemptTimeoutSeconds));
+
     /// <summary>
     /// Registers both ERP pipelines and wires <see cref="IErpClient"/> so that
     /// <c>commands/lease</c> travels the dedicated long-poll pipeline while every other call
@@ -68,10 +74,13 @@ public static class ErpClientRegistration
     {
         var ordinary = services.AddHttpClient(ErpHttpClientName, (sp, client) => ConfigureErpClient(client, sp.GetRequiredService<IOptions<ErpOptions>>().Value));
         ordinary.ConfigurePrimaryHttpMessageHandler(static sp => CreateBaseHandler(sp.GetRequiredService<IOptions<ErpOptions>>().Value));
-        ordinary.AddStandardResilienceHandler(options =>
+        ordinary.AddStandardResilienceHandler().Configure(static (options, sp) =>
         {
-            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(10);
-            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(30);
+            var erp = sp.GetRequiredService<IOptions<ErpOptions>>().Value;
+            options.AttemptTimeout.Timeout = OrdinaryAttemptTimeout(erp);
+            options.TotalRequestTimeout.Timeout = OrdinaryTotalTimeout(erp);
+            // The breaker must sample at least two attempt timeouts (handler validation).
+            options.CircuitBreaker.SamplingDuration = OrdinaryAttemptTimeout(erp) * 2;
             // A06: never replay unsafe (POST/PUT) requests such as lease/result.
             options.Retry.DisableForUnsafeHttpMethods();
         });

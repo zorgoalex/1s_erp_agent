@@ -7,6 +7,7 @@ Bootstrap-настройки: поставочный `appsettings.json` в ка�
 - `Agent.HeartbeatIntervalSeconds`, `HealthCheckIntervalSeconds` — независимые интервалы телеметрии и проверки обоих endpoint 1С.
 - `Erp.BaseUrl` — только HTTPS; базовый API добавляется автоматически.
 - `Erp.ClientCertificateThumbprint` — thumbprint сертификата `LocalMachine\My`.
+- `Erp.AttemptTimeoutSeconds` (по умолчанию `30`) — сколько один обычный запрос к ERP (heartbeat, сессия, конфигурация, результат команды) ждёт ответа; от 5 до `RequestTimeoutSeconds`. ERP считает агент молчащим только через 180 с, поэтому 30 с не задерживают оповещения. На длинный опрос команд и передачу пакетов не влияет — у них свои пределы (`LongPollSeconds`, `TransferTimeoutSeconds`).
 - `OneC.ODataBaseUrl`, `CommandApiBaseUrl` — локальные endpoints 1С.
 - `Commands.SupportedTypes` — allowlist; неизвестный тип fail-closed уходит в dead letter.
 - `Storage.FailedBatchRetentionDays` (по умолчанию 7) — через сколько дней удаляются файлы недоставленных пакетов: `dead_letter` закрытого run и файлы в `spool/quarantine`. Файлы чувствительных сущностей (`deleteBatchAfterAck`) удаляются сразу.
