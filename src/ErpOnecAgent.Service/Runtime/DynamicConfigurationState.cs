@@ -97,7 +97,7 @@ public sealed class DynamicConfigurationState
                 || entity.Select is null || keys.Any(string.IsNullOrWhiteSpace) || keys.Distinct(StringComparer.Ordinal).Count() != keys.Count || !keys.Contains(entity.KeyField, StringComparer.Ordinal)
                 || entity.PageSize is < 1 or > 10_000 || entity.Select.Count == 0 || entity.ODataVersion is < 3 or > 4
                 || (entity.UpdatedAtField is not null && entity.UpdatedAtEdmType is not ("Edm.DateTime" or "Edm.DateTimeOffset"))
-                || !EtlEntityFilterPolicy.IsAcceptable(entity.Filter))
+                || !EtlEntityFilterPolicy.IsAcceptable(entity.Filter) || !entity.HasValidIncrementalWindow())
                 throw new InvalidDataException($"Remote ETL entity '{entity.EntityCode}' is invalid.");
         }
 

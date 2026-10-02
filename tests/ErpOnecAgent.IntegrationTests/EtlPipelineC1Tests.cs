@@ -189,6 +189,41 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM watermarks WHERE entity_name='clients'"));
     }
 
+    [Fact]
+    public async Task A_windowed_set_is_full_and_verified_at_the_baseline_and_a_delta_in_the_hourly_run()
+    {
+        var h = NewHarness(["shipments"]);
+        h.OData.Rows["shipments"] = [OrderRow("S1", "2026-01-10T00:00:00"), OrderRow("S2", "2026-09-19T00:00:00")];
+        h.OData.Counts = new([2]);
+        var baselineRun = await AcceptFullSyncAsync(h, "shipments");
+        Assert.True(await RunExtractionPassAsync(h));
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal("succeeded", await RunStatusAsync(baselineRun));
+        using (var full = JsonDocument.Parse(h.Erp.Completions[0].Payload))
+        {
+            var item = Assert.Single(full.RootElement.GetProperty("entities").EnumerateArray());
+            Assert.Equal("full", item.GetProperty("readScope").GetString());
+            Assert.Equal("verified", item.GetProperty("completeness").GetString());
+        }
+
+        // The hourly run: only the window is read (the fake returns what a windowed query would).
+        h.OData.Rows["shipments"] = [OrderRow("S2", "2026-09-19T00:00:00", posted: true)];
+        Assert.True(await RunExtractionPassAsync(h));
+        Assert.False(h.OData.Snapshot()[^1].Full);
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+
+        using var delta = JsonDocument.Parse(h.Erp.Completions[1].Payload);
+        var hourly = Assert.Single(delta.RootElement.GetProperty("entities").EnumerateArray());
+        Assert.Equal("done", hourly.GetProperty("status").GetString());
+        Assert.Equal("delta", hourly.GetProperty("readScope").GetString());
+        Assert.Equal(1, hourly.GetProperty("rowsRead").GetInt64());
+        // A delta proves nothing about absent rows: no completeness verdict.
+        Assert.False(hourly.TryGetProperty("completeness", out _));
+        Assert.Equal(2, await ScalarAsync("SELECT generation FROM watermarks WHERE entity_name='shipments'"));
+    }
+
     // ---------- P3: source identity ----------
 
     [Fact]
@@ -934,6 +969,8 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
     [
         new("clients", "Catalog_Clients", "Ref_Key", "UpdatedAt", "DeletionMark", ["Ref_Key", "UpdatedAt", "DeletionMark"], "incremental", 500, 10),
         new("orders", "Document_Orders", "Ref_Key", "Date", "Posted", ["Ref_Key", "Date", "Posted"], "incremental", 500, 10),
+        // A document set without a change date, re-read hourly only for the last 60 days.
+        new("shipments", "Document_Shipments", "Ref_Key", null, null, ["Ref_Key", "Date", "Posted"], "incremental", 500, 0, WindowField: "Date", IncrementalWindowDays: 60),
         // The event log method of the 1C extension: no $count, no key pass.
         new("object_changes", "ext:objectchanges", "atUtc", "atUtc", null, ["atUtc", "eventKind", "objectType", "objectRef", "userId"], "incremental", 2000, 15,
             KeyFields: ["atUtc", "eventKind", "objectType", "objectRef", "userId"], Filter: "from=2025-12-01T00:00:00Z"),

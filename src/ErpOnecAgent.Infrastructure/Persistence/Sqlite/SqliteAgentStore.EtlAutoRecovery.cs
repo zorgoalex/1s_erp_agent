@@ -203,7 +203,7 @@ public sealed partial class SqliteAgentStore
         {
             begun.TryGetValue(definition.EntityCode, out var entity);
             var scope = entity is null
-                ? (run.Mode != "incremental" || definition.UpdatedAtField is null ? "full" : "delta")
+                ? definition.ReadScopeFor(run.Mode)
                 : ReadScope(run.Mode, entity);
             if (scope is null) return false;
             rowsRead += entity?.RowsRead ?? 0;

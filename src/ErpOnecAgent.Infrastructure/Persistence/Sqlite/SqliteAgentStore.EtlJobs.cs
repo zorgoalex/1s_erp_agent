@@ -248,7 +248,8 @@ public sealed partial class SqliteAgentStore
             || keys.Any(string.IsNullOrWhiteSpace) || keys.Distinct(StringComparer.Ordinal).Count() != keys.Count || !keys.Contains(entity.KeyField, StringComparer.Ordinal)
             || entity.PageSize is < 1 or > 10_000 || entity.Select is null || entity.Select.Count == 0 || entity.ODataVersion is < 3 or > 4
             || !entity.Enabled
-            || (entity.UpdatedAtField is not null && entity.UpdatedAtEdmType is not ("Edm.DateTime" or "Edm.DateTimeOffset")));
+            || (entity.UpdatedAtField is not null && entity.UpdatedAtEdmType is not ("Edm.DateTime" or "Edm.DateTimeOffset"))
+            || !entity.HasValidIncrementalWindow());
     }
 
     // Locally proposed CD-ETL-1 acceptance result: succeeded + data:{accepted:true, runId, mode}.

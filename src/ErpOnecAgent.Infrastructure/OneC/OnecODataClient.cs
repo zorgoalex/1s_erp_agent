@@ -223,6 +223,13 @@ public sealed partial class OnecODataClient(HttpClient httpClient, OnecAuthentic
         var filters = new List<string>();
         // The static filter is parenthesised so an "or" inside it cannot escape the date bounds.
         if (entity.Filter is { } staticFilter) filters.Add("(" + staticFilter + ")");
+        // Windowed incremental: only rows of the last IncrementalWindowDays (from the start of that
+        // day; 1C dates carry no time zone). A full read ignores the window.
+        if (!full && entity.HasIncrementalWindow())
+        {
+            var windowStart = (upperBound.UpdatedAtUtc ?? DateTimeOffset.UtcNow).UtcDateTime.Date.AddDays(-entity.IncrementalWindowDays);
+            filters.Add($"{entity.WindowField} ge datetime'{windowStart.ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture)}'");
+        }
         if (entity.UpdatedAtField is not null)
         {
             if (!full && EtlCursorPolicy.QueryFrom(committed, entity.OverlapMinutes).UpdatedAtUtc is { } updated)
@@ -290,6 +297,8 @@ public sealed partial class OnecODataClient(HttpClient httpClient, OnecAuthentic
         var identifiers = entity.Select.Concat(keyFields);
         if (entity.UpdatedAtField is not null) identifiers = identifiers.Append(entity.UpdatedAtField);
         if (entity.DeletedField is not null) identifiers = identifiers.Append(entity.DeletedField);
+        if (entity.WindowField is not null) identifiers = identifiers.Append(entity.WindowField);
+        if (!entity.HasValidIncrementalWindow()) throw new InvalidDataException($"Invalid incremental window in entity '{entity.EntityCode}'.");
         if (identifiers.Any(value => !IdentifierPattern().IsMatch(value))) throw new InvalidDataException($"Unsafe OData identifier in entity '{entity.EntityCode}'.");
         if (keyFields.Any(string.IsNullOrWhiteSpace) || keyFields.Distinct(StringComparer.Ordinal).Count() != keyFields.Count || !keyFields.Contains(entity.KeyField, StringComparer.Ordinal)) throw new InvalidDataException($"Invalid OData key fields in entity '{entity.EntityCode}'.");
         if (entity.PageSize is < 1 or > 10_000) throw new InvalidDataException($"Invalid page size for entity '{entity.EntityCode}'.");

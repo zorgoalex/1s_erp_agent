@@ -43,12 +43,18 @@ public static class EtlDomainFingerprint
     /// <summary>Definition properties that govern local file retention, not the data read: toggling them never changes the domain.</summary>
     public static readonly IReadOnlySet<string> RetentionProperties = new HashSet<string>(StringComparer.Ordinal) { "deleteBatchAfterAck" };
 
-    // A definition without a retention property is hashed as-is (existing fingerprints unchanged).
+    /// <summary>
+    /// Definition properties that do not define WHICH data the set is: local retention and the
+    /// incremental window (how much an hourly read re-reads). Changing them never changes the domain.
+    /// </summary>
+    public static readonly IReadOnlySet<string> NonDomainProperties = new HashSet<string>(StringComparer.Ordinal) { "deleteBatchAfterAck", "windowField", "incrementalWindowDays" };
+
+    // A definition without such a property is hashed as-is (existing fingerprints unchanged).
     private static JsonElement DomainPart(JsonElement definition)
     {
-        if (definition.ValueKind != JsonValueKind.Object || !definition.EnumerateObject().Any(static p => RetentionProperties.Contains(p.Name))) return definition;
+        if (definition.ValueKind != JsonValueKind.Object || !definition.EnumerateObject().Any(static p => NonDomainProperties.Contains(p.Name))) return definition;
         var node = System.Text.Json.Nodes.JsonObject.Create(definition)!;
-        foreach (var name in RetentionProperties) node.Remove(name);
+        foreach (var name in NonDomainProperties) node.Remove(name);
         return JsonSerializer.SerializeToElement(node);
     }
 

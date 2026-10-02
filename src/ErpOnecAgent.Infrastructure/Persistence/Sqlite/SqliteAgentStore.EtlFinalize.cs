@@ -1526,7 +1526,7 @@ public sealed partial class SqliteAgentStore
             return null;
         }
         if (definition is null || !string.Equals(definition.EntityCode, entity.EntityName, StringComparison.Ordinal)) return null;
-        return mode != "incremental" || definition.UpdatedAtField is null ? "full" : "delta";
+        return definition.ReadScopeFor(mode);
     }
 
     /// <summary>The run's recorded source identity (null for a legacy run without one); false when the stored labels are unusable.</summary>

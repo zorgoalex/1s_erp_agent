@@ -37,6 +37,8 @@ public static class EtlEntityConfiguration
         public string? UpdatedAtEdmType { get; set; }
         public string? Filter { get; set; }
         public bool? DeleteBatchAfterAck { get; set; }
+        public string? WindowField { get; set; }
+        public int? IncrementalWindowDays { get; set; }
 
         // Missing required values become empty ones, which the startup validation rejects.
         public EtlEntityDefinition ToDefinition() => new(
@@ -55,6 +57,8 @@ public static class EtlEntityConfiguration
             KeyFields,
             UpdatedAtEdmType ?? "Edm.DateTimeOffset",
             string.IsNullOrWhiteSpace(Filter) ? null : Filter,
-            DeleteBatchAfterAck ?? false);
+            DeleteBatchAfterAck ?? false,
+            string.IsNullOrWhiteSpace(WindowField) ? null : WindowField,
+            IncrementalWindowDays ?? 0);
     }
 }
