@@ -7,6 +7,7 @@ Bootstrap-настройки: поставочный `appsettings.json` в ка�
 - `Agent.HeartbeatIntervalSeconds`, `HealthCheckIntervalSeconds` — независимые интервалы телеметрии и проверки обоих endpoint 1С.
 - `Erp.BaseUrl` — только HTTPS; базовый API добавляется автоматически.
 - `Erp.ClientCertificateThumbprint` — thumbprint сертификата `LocalMachine\My`.
+- `OneC.HealthProbeOData` (по умолчанию `true`) и `Agent.HealthCheckIntervalSeconds` (по умолчанию `30`) — проверка доступности 1С. При `true` каждая проверка — два запроса (`GET health` расширения и OData), при `false` — один `GET health` (он читает хранилище базы), а OData считается доступным, если ответил `health`; настоящий отказ OData всё равно виден в ближайшей выгрузке. Каждый запрос — сеанс 1С и записи в журнале регистрации, поэтому для рабочей базы рекомендовано `false` и интервал 60–120 с (так в шаблоне `installer/site-kit/appsettings.site.production.json`).
 - `Erp.AttemptTimeoutSeconds` (по умолчанию `30`) — сколько один обычный запрос к ERP (heartbeat, сессия, конфигурация, результат команды) ждёт ответа; от 5 до `RequestTimeoutSeconds`. ERP считает агент молчащим только через 180 с, поэтому 30 с не задерживают оповещения. На длинный опрос команд и передачу пакетов не влияет — у них свои пределы (`LongPollSeconds`, `TransferTimeoutSeconds`).
 - `OneC.ODataBaseUrl`, `CommandApiBaseUrl` — локальные endpoints 1С.
 - `Commands.SupportedTypes` — allowlist; неизвестный тип fail-closed уходит в dead letter.

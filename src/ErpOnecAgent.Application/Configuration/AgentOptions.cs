@@ -58,6 +58,15 @@ public sealed class OnecOptions
 
     public int HealthTimeoutSeconds { get; init; } = 5;
     public int RequestTimeoutSeconds { get; init; } = 30;
+    /// <summary>
+    /// true (default): every health check asks both the extension's GET health and OData. false: only
+    /// GET health (it already reads the base's storage), and OData is taken as available when it
+    /// answers; a real OData failure still shows in the next run. Each request is a 1C session with
+    /// event-log records, so on a working base (read by people too) one request is preferable
+    /// (1C side, to-svc/0060; user decision 2026-10-03), together with a longer
+    /// Agent:HealthCheckIntervalSeconds (60–120).
+    /// </summary>
+    public bool HealthProbeOData { get; init; } = true;
 
     /// <summary>
     /// The expected identity of the 1C source (extension 0.3.0+ GET identity), configured
