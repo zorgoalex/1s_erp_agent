@@ -41,7 +41,7 @@ if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot
 New-Item -ItemType Directory -Force -Path "$packageRoot\scripts" | Out-Null
 Copy-Item -LiteralPath $publish -Destination (Join-Path $packageRoot 'app') -Recurse
 Copy-Item -LiteralPath (Join-Path $artifacts 'SHA256SUMS.txt') -Destination $packageRoot
-foreach ($script in 'update-agent.ps1','install-agent.ps1','repair-agent.ps1','uninstall-agent.ps1','set-onec-credentials.ps1','collect-diagnostics.ps1') {
+foreach ($script in 'update-agent.ps1','install-site.ps1','install-agent.ps1','repair-agent.ps1','uninstall-agent.ps1','set-onec-credentials.ps1','collect-diagnostics.ps1') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination "$packageRoot\scripts"
 }
 $zip = Join-Path $artifacts "ErpOnecAgent-$Version-win-x64.zip"
