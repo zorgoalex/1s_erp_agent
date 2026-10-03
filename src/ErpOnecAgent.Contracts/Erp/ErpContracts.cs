@@ -45,7 +45,11 @@ public sealed record HeartbeatRequest(
     long? RejectedConfigVersion = null,
     string? RejectedReason = null);
 
-public sealed record OnecHeartbeat(bool ODataAvailable, bool CommandApiAvailable, DateTimeOffset? LastSuccessAtUtc, string? LastError);
+// The contract (erp-agent-api.openapi.yaml) names the field "odataAvailable"; the default camel-case
+// name of ODataAvailable is "oDataAvailable", which ERP silently dropped (to-onec/0120).
+public sealed record OnecHeartbeat(
+    [property: System.Text.Json.Serialization.JsonPropertyName("odataAvailable")] bool ODataAvailable,
+    bool CommandApiAvailable, DateTimeOffset? LastSuccessAtUtc, string? LastError);
 public sealed record QueueHeartbeat(long CommandsPending, long ResultsPending, long EtlBatchesPending, long DeadLetters);
 public sealed record EtlHeartbeat(DateTimeOffset? LastSuccessAtUtc, Guid? CurrentRunId);
 public sealed record MachineHeartbeat(long DiskFreeBytes, long WorkingSetBytes, double CpuPercent, long SqliteSizeBytes, long SpoolSizeBytes);
