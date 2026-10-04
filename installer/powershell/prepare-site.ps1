@@ -21,7 +21,9 @@ powershell -ExecutionPolicy Bypass -File prepare-site.ps1 -SiteConfig D:\ErpOnec
 param(
     [Parameter(Mandatory)][string]$SiteConfig,
     [Parameter(Mandatory)][string]$CredentialDirectory,
-    [string]$ReadUserFile = 'ERPIntegration_ODataRead.credential.clixml'
+    [string]$ReadUserFile = 'ERPIntegration_ODataRead.credential.clixml',
+    # Only the certificate part: ERP can register the agent before the 1C base is ready.
+    [switch]$CertificateOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -39,21 +41,36 @@ if (-not $agentId) { throw 'Agent:AgentId is not set in the site file.' }
 # ---------- 1-2. Certificate ----------
 $thumbprint = ([string]$site.Erp.ClientCertificateThumbprint) -replace '\s', ''
 $certificate = if ($thumbprint -match '^[0-9A-Fa-f]{40}$') { Get-Item -LiteralPath "Cert:\LocalMachine\My\$thumbprint" -ErrorAction SilentlyContinue }
+# A certificate created by an earlier run that stopped before the site file was written (for example
+# while 1C was not ready yet) is reused: ERP may already have its fingerprint.
+if (-not $certificate) {
+    $certificate = Get-ChildItem -LiteralPath 'Cert:\LocalMachine\My' | Where-Object { $_.Subject -eq "CN=erp-onec-agent $agentId" -and $_.NotAfter -gt (Get-Date) } | Sort-Object NotBefore | Select-Object -Last 1
+}
 $pemPath = Join-Path $outputDirectory "agent-$agentId.pem"
-if ($certificate) { Step "The certificate named in the site file is already here: $($certificate.Thumbprint)" }
+if ($certificate) { Step "Using the client certificate that is already here: $($certificate.Thumbprint)" }
 else {
     Step "Creating the client certificate for $agentId"
     & (Join-Path $PSScriptRoot 'new-agent-certificate.ps1') -AgentId $agentId -OutputDirectory $outputDirectory | Out-Null
     $certificate = Get-ChildItem -LiteralPath 'Cert:\LocalMachine\My' | Where-Object Subject -eq "CN=erp-onec-agent $agentId" | Sort-Object NotBefore | Select-Object -Last 1
     if (-not $certificate) { throw 'The certificate was not created.' }
-    $site.Erp.ClientCertificateThumbprint = $certificate.Thumbprint
 }
+$site.Erp.ClientCertificateThumbprint = $certificate.Thumbprint
+# Saved at once: the certificate part is complete even if the 1C part below cannot be done yet.
+[IO.File]::WriteAllText($sitePath, ($site | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 if (-not (Test-Path -LiteralPath $pemPath)) {
     $base64 = [Convert]::ToBase64String($certificate.RawData, [Base64FormattingOptions]::InsertLineBreaks)
     Set-Content -LiteralPath $pemPath -Value "-----BEGIN CERTIFICATE-----`n$base64`n-----END CERTIFICATE-----" -Encoding ascii
 }
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $fingerprint = [BitConverter]::ToString($sha.ComputeHash($certificate.RawData)).Replace('-', '') } finally { $sha.Dispose() }
+
+# What ERP needs to register the agent is known already: print and save it before touching 1C.
+$summary = Join-Path $outputDirectory 'for-erp.txt'
+Set-Content -LiteralPath $summary -Encoding ascii -Value @(
+    "AgentId=$agentId", "SiteId=$($site.Agent.SiteId)", "CertificateSha256=$fingerprint",
+    "CertificateValidUntilUtc=$($certificate.NotAfter.ToUniversalTime().ToString('o'))")
+Step "Certificate ready. For ERP: $pemPath and $summary (SHA-256 $fingerprint)"
+if ($CertificateOnly) { Step 'Stopped after the certificate (-CertificateOnly). Run again without it when the 1C base is published.'; return }
 
 # ---------- 3. Identity of the 1C base ----------
 Step 'Reading the identity of the 1C base'
@@ -85,7 +102,6 @@ Write-Host "  Valid until (UTC):    $($certificate.NotAfter.ToUniversalTime().To
 Write-Host "  1C databaseId:        $($binding.DatabaseId)"
 Write-Host "  1C exportEpoch:       $($binding.ExportEpoch)"
 Write-Host "  1C environment:       $($binding.Environment)"
-$summary = Join-Path $outputDirectory 'for-erp.txt'
 Set-Content -LiteralPath $summary -Encoding ascii -Value @(
     "AgentId=$agentId", "SiteId=$($site.Agent.SiteId)", "CertificateSha256=$fingerprint",
     "CertificateValidUntilUtc=$($certificate.NotAfter.ToUniversalTime().ToString('o'))",
