@@ -11,7 +11,8 @@ public sealed class HealthMonitorWorker(
     AgentRuntimeState state,
     IOptions<AgentOptions> options,
     IOptions<OnecOptions> onecOptions,
-    ILogger<HealthMonitorWorker> logger) : BackgroundService
+    ILogger<HealthMonitorWorker> logger,
+    OnecQuietGate? quiet = null) : BackgroundService
 {
     private readonly bool _announced = Announce(state);
 
@@ -24,6 +25,9 @@ public sealed class HealthMonitorWorker(
     /// <summary>One health check of 1C: GET health, and OData too unless OneC:HealthProbeOData is false.</summary>
     internal async Task CheckOnceAsync(CancellationToken stoppingToken)
     {
+        // Quiet window: nothing is asked and the last known state stands — 1C is not "unavailable",
+        // the agent is simply not looking.
+        if (quiet?.IsQuiet() == true) return;
         var previousCommand = state.OnecCommandApiAvailable;
         var previousOdata = state.OnecODataAvailable;
         try

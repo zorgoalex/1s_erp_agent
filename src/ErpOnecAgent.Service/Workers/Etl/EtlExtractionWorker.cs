@@ -33,7 +33,8 @@ public sealed class EtlExtractionWorker(
     IOptions<StorageOptions> storageOptions,
     IOptions<AgentOptions> agentOptions,
     ILogger<EtlExtractionWorker> logger,
-    EtlScheduleSignal? scheduleSignal = null) : BackgroundService
+    EtlScheduleSignal? scheduleSignal = null,
+    OnecQuietGate? quiet = null) : BackgroundService
 {
     internal const string ScheduleKey = "incremental";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -80,6 +81,9 @@ public sealed class EtlExtractionWorker(
     internal async Task<bool> RunOnceAsync(CancellationToken cancellationToken)
     {
         if (!etlOptions.Value.Enabled || !state.Snapshot.CanExtract) return false;
+        // OneC:QuietWindowLocal: no run starts inside the window or too close before it. A due tick,
+        // a waiting job and a requested redo all stay due and are taken when the window ends.
+        if (quiet?.BlocksNewRun() == true) return false;
         // An idle pass (every 2 s) stays local. Found on stage 2026-10-03: the identity check below
         // ran on EVERY pass — 43 000 requests a day to the 1C HTTP service, each a 1C session and
         // event-log records. 1C and the spool are touched only when there is something to do: the

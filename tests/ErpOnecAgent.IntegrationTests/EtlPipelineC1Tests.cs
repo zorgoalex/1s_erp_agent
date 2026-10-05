@@ -731,6 +731,29 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         Assert.Equal(5, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
     }
 
+    // OneC:QuietWindowLocal: around a scheduled reboot of the computer the agent starts nothing and asks 1C nothing.
+    [Fact]
+    public async Task Inside_the_quiet_window_no_run_starts_and_the_waiting_work_is_taken_when_it_ends()
+    {
+        var h = NewHarness(["clients"]);
+        h.OData.Rows["clients"] = [ClientRow("A1", "2026-09-19T09:50:00Z")];
+        var time = new TimeSpan(4, 50, 0);
+        var quiet = new OnecQuietGate(Options.Create(new OnecOptions { QuietWindowLocal = "04:45-05:15" }), NullLogger<OnecQuietGate>.Instance) { LocalTimeOfDay = () => time };
+        var runId = await AcceptFullSyncAsync(h, "clients");
+        var identityCalls = h.Identity.Calls;
+
+        using (var worker = h.NewExtractionWorker(quiet))
+        {
+            Assert.False(await worker.RunOnceAsync(CancellationToken.None));
+            Assert.Equal(identityCalls, h.Identity.Calls);
+            Assert.Equal("pending", await RunStatusAsync(runId));
+
+            time = new TimeSpan(5, 15, 0);
+            Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        }
+        Assert.Equal("uploading", await RunStatusAsync(runId));
+    }
+
     // ERP to-onec/0092: start_full_sync for a just-published set arrived 10 s before its configuration.
     [Fact]
     public async Task P10_An_entity_published_moments_ago_is_found_by_refreshing_the_configuration_before_refusing()
@@ -1258,6 +1281,10 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         public EtlExtractionWorker NewExtractionWorker(string agentVersion) => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
             NullLogger<EtlExtractionWorker>.Instance) { AgentVersion = agentVersion };
+
+        public EtlExtractionWorker NewExtractionWorker(OnecQuietGate quiet) => new(
+            Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
+            NullLogger<EtlExtractionWorker>.Instance, null, quiet);
 
         public EtlExtractionWorker NewExtractionWorker(Func<DateTimeOffset> clock, EtlScheduleSignal? signal = null) => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,

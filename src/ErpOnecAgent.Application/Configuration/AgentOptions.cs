@@ -67,6 +67,14 @@ public sealed class OnecOptions
     /// Agent:HealthCheckIntervalSeconds (60–120).
     /// </summary>
     public bool HealthProbeOData { get; init; } = true;
+    /// <summary>
+    /// A daily interval of the computer's LOCAL time, "HH:mm-HH:mm" (may cross midnight), in which the
+    /// agent sends nothing to 1C: no health check, no identity check, no run. Empty (default): no window.
+    /// For a computer rebooted on a schedule while the file base is published (e.g. "04:45-05:15").
+    /// </summary>
+    public string? QuietWindowLocal { get; init; }
+    /// <summary>A run is not started when the quiet window opens within this many minutes.</summary>
+    public int QuietLeadMinutes { get; init; } = 10;
 
     /// <summary>
     /// The expected identity of the 1C source (extension 0.3.0+ GET identity), configured
