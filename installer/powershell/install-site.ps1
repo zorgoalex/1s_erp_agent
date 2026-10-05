@@ -16,8 +16,8 @@ Before running:
      ERPIntegration_Command.credential.clixml, created by Export-Clixml ON THIS COMPUTER BY THE SAME
      WINDOWS USER who runs this script (such a file cannot be read by anyone else).
 
-Steps: check the package -> install-agent.ps1 (release, service, ACL, certificate key access,
-database) -> store the two passwords -> --validate-config -> --test-onec -> --test-erp -> start ->
+Steps: check the package -> store the two passwords -> install-agent.ps1 (release, service, ACL,
+certificate key access, database, configuration check) -> --test-onec -> --test-erp -> start ->
 wait for ERP_SESSION_STARTED. A failed check stops BEFORE the service is started; the service is
 left installed and stopped, and the script can simply be run again.
 
@@ -96,6 +96,22 @@ try {
     }
     if ($checked -eq 0) { throw 'SHA256SUMS.txt lists no files.' }
 
+    # The passwords are stored BEFORE the release is installed: install-agent.ps1 validates the
+    # configuration, and a configuration without the two 1C credentials is not valid (first production
+    # install, 2026-10-05). The agent from the unpacked package does it, reading this site file.
+    New-Item -ItemType Directory -Force -Path (Join-Path $dataDirectory 'secrets') | Out-Null
+    $packagedExe = Join-Path $work 'app\ErpOnecAgent.exe'
+    foreach ($user in $users) {
+        $credential = Import-Clixml -LiteralPath $user.File
+        Step "Storing the $($user.Purpose) password of $($credential.UserName)"
+        Push-Location (Split-Path -Parent $packagedExe)
+        try {
+            # The password goes through the pipe only: never on a command line, never printed.
+            $credential.GetNetworkCredential().Password | & $packagedExe "--SiteConfigPath=$sitePath" --store-onec-credential --purpose $user.Purpose --username $credential.UserName | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Storing the $($user.Purpose) password failed." }
+        } finally { Pop-Location }
+    }
+
     Step 'Installing the release and the service (not started yet)'
     & (Join-Path $work 'scripts\install-agent.ps1') -PublishDirectory (Join-Path $work 'app') -ConfigPath $sitePath `
         -InstallDirectory $InstallDirectory -DataDirectory $dataDirectory -ServiceName $ServiceName -SkipCredentialPrompt -SkipStart | Out-Host
@@ -104,17 +120,7 @@ try {
 }
 
 $exe = Join-Path $InstallDirectory 'ErpOnecAgent.exe'
-foreach ($user in $users) {
-    $credential = Import-Clixml -LiteralPath $user.File
-    Step "Storing the $($user.Purpose) password of $($credential.UserName)"
-    Push-Location $InstallDirectory
-    try {
-        # The password goes through the pipe only: never on a command line, never printed.
-        $credential.GetNetworkCredential().Password | & $exe --store-onec-credential --purpose $user.Purpose --username $credential.UserName | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Storing the $($user.Purpose) password failed." }
-    } finally { Pop-Location }
-}
-# install-agent.ps1 set the ACL before the secrets existed in this run; make sure the service can read them.
+# The secrets were written before install-agent.ps1 set the ACL of the data directory; make sure the service can read them.
 & icacls.exe (Join-Path $dataDirectory 'secrets') /grant "NT SERVICE\${ServiceName}:(OI)(CI)M" | Out-Null
 
 foreach ($check in @(
