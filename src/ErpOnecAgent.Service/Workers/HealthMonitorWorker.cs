@@ -22,6 +22,20 @@ public sealed class HealthMonitorWorker(
         return true;
     }
 
+    internal static readonly TimeSpan UnavailableRecheck = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The pause before the next check: the configured interval while 1C answers, a short one while it
+    /// does not. After a boot the first check often runs before 1C is up; with a 90-second interval the
+    /// agent then reported offline_onec for a minute and a half while its runs already read 1C
+    /// (production, 2026-10-06, ERP to-onec/0150) — one critical alert every night.
+    /// </summary>
+    internal TimeSpan NextDelay()
+    {
+        var interval = TimeSpan.FromSeconds(Math.Max(5, options.Value.HealthCheckIntervalSeconds));
+        return state.OnecCommandApiAvailable || interval < UnavailableRecheck ? interval : UnavailableRecheck;
+    }
+
     /// <summary>One health check of 1C: GET health, and OData too unless OneC:HealthProbeOData is false.</summary>
     internal async Task CheckOnceAsync(CancellationToken stoppingToken)
     {
@@ -67,7 +81,7 @@ public sealed class HealthMonitorWorker(
             }
             try { await CheckOnceAsync(stoppingToken).ConfigureAwait(false); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            await Task.Delay(TimeSpan.FromSeconds(Math.Max(5, options.Value.HealthCheckIntervalSeconds)), stoppingToken).ConfigureAwait(false);
+            await Task.Delay(NextDelay(), stoppingToken).ConfigureAwait(false);
         }
     }
 }
