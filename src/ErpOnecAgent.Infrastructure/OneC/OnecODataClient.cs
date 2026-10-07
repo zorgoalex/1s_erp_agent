@@ -33,7 +33,9 @@ public sealed partial class OnecODataClient(HttpClient httpClient, OnecAuthentic
 
     // stock_balances: the register balance virtual table with explicit dimensions — the only form
     // the 1C reader role may read (agent-bridge to-onec/0021; ext to-svc/0020: plain Balance() is 401).
-    [GeneratedRegex("^[\\p{L}\\p{N}_]+/Balance\\(Dimensions='[\\p{L}\\p{N}_]+(,[\\p{L}\\p{N}_]+)*'\\)$", RegexOptions.CultureInvariant)]
+    // An optional literal Period gives the balance as of that moment (user request 2026-10-07): 1C local
+    // time, records AT that moment are not included; without it the balance is the current one.
+    [GeneratedRegex("^[\\p{L}\\p{N}_]+/Balance\\((Period=datetime'\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}',)?Dimensions='[\\p{L}\\p{N}_]+(,[\\p{L}\\p{N}_]+)*'\\)$", RegexOptions.CultureInvariant)]
     private static partial Regex BalancePathPattern();
 
     // reg_stock_balance_turnovers (ERP to-onec/0083): opening balance, receipt, expense and closing

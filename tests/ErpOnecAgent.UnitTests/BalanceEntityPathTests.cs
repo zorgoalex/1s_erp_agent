@@ -25,6 +25,13 @@ public sealed class BalanceEntityPathTests
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Dimensions='Номенклатура')", true)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance()", false)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Period=datetime'2026-01-01')", false)]
+    // Balance as of a date (user request 2026-10-07): a literal Period before the dimensions.
+    [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Period=datetime'2026-09-26T10:14:00',Dimensions='Номенклатура,СтруктурнаяЕдиница')", true)]
+    [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Period=datetime'2026-09-26',Dimensions='Номенклатура')", false)]
+    [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Dimensions='Номенклатура',Period=datetime'2026-09-26T10:14:00')", false)]
+    [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Period=datetime'2026-09-26T10:14:00')", false)]
+    [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Period=datetime'2026-09-26T10:14:00',Dimensions='Номенклатура',Condition='x')", false)]
+    [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Period=datetime'2026-09-26T10:14:00' or 1 eq 1,Dimensions='Номенклатура')", false)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Turnovers(Dimensions='Номенклатура')", false)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Dimensions='Номенклатура')?$top=1", false)]
     [InlineData("AccumulationRegister_ЗапасыНаСкладах/Balance(Dimensions='Номенклатура'),Catalog_X", false)]
