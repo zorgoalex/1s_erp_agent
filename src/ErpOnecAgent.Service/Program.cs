@@ -101,6 +101,12 @@ static async Task<int> RunAsync(string[] args)
     builder.Services.AddHostedService<HeartbeatWorker>();
     builder.Services.AddHostedService<MaintenanceWorker>();
     builder.Services.AddHostedService<LoggingLevelWatcher>();
+    if (Microsoft.Extensions.Hosting.WindowsServices.WindowsServiceHelpers.IsWindowsService() && !CliRunner.HasCommand(args))
+    {
+        // A worker fault ends the process with a failure code so the service manager restarts it (WorkerFailureGuard); last.
+        builder.Services.Configure<HostOptions>(static options => options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
+        builder.Services.AddHostedService<WorkerFailureGuard>();
+    }
 
     using var host = builder.Build();
     try
