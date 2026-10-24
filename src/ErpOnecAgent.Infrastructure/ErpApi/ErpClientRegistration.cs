@@ -170,16 +170,24 @@ public static class ErpClientRegistration
         client.Timeout = TimeSpan.FromSeconds(value.RequestTimeoutSeconds);
     }
 
-    private static HttpClientHandler CreateBaseHandler(ErpOptions value)
+    // A connection to ERP is renewed after this long, so a changed DNS record of the ERP host is picked up
+    // without restarting the agent. Stage 2026-10-24: ERP moved to a new server; the agent kept its open
+    // connection to the old address (which answered 502) until it was restarted. The typed clients live in
+    // singletons, so the factory's handler rotation never applied to them.
+    internal static readonly TimeSpan PooledConnectionLifetime = TimeSpan.FromMinutes(5);
+
+    private static SocketsHttpHandler CreateBaseHandler(ErpOptions value)
     {
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = System.Net.DecompressionMethods.GZip | System.Net.DecompressionMethods.Deflate | System.Net.DecompressionMethods.Brotli,
             UseCookies = false,
             AllowAutoRedirect = false,
-            CheckCertificateRevocationList = true
+            PooledConnectionLifetime = PooledConnectionLifetime
         };
-        if (value.RequireClientCertificate) handler.ClientCertificates.Add(CertificateLoader.LoadClientCertificate(value.ClientCertificateThumbprint));
+        handler.SslOptions.CertificateRevocationCheckMode = System.Security.Cryptography.X509Certificates.X509RevocationMode.Online;
+        if (value.RequireClientCertificate)
+            handler.SslOptions.ClientCertificates = new System.Security.Cryptography.X509Certificates.X509CertificateCollection { CertificateLoader.LoadClientCertificate(value.ClientCertificateThumbprint) };
         return handler;
     }
 }
