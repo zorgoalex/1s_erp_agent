@@ -643,6 +643,52 @@ public sealed class EtlC1ReviewFixTests : IAsyncLifetime
         Assert.Equal("UPLOAD_ATTEMPTS_EXHAUSTED", await ScalarStringAsync($"SELECT quarantine_code FROM etl_batches WHERE batch_id='{batchId:D}'"));
     }
 
+    // 1.3.15: ERP attested on every attempt that it stored nothing — A05 recovers the run by itself.
+    [Fact]
+    public async Task A_run_exhausted_only_by_not_stored_answers_is_recovered_by_a05()
+    {
+        var spool = new FileSpoolStore(Path.Combine(_database.Root, "spool"));
+        var (runId, batches) = await SealedRunWithFileAsync(spool);
+        var batchId = batches[0].BatchId;
+        var erp = new FakeErpClient
+        {
+            Handler = (_, _, _) => Task.FromException<BatchUploadResponse>(new ErpApiException(System.Net.HttpStatusCode.ServiceUnavailable, ErpApiException.BatchNotStoredRetryable, null))
+        };
+        var worker = UploadWorker(_store, spool, erp);
+        for (var i = 0; i < 6; i++)
+        {
+            await ExecuteSqlAsync($"UPDATE etl_batches SET next_attempt_at_utc='2000-01-01T00:00:00.0000000+00:00' WHERE batch_id='{batchId:D}';");
+            await worker.RunOnceAsync(CancellationToken.None);
+        }
+        Assert.Equal("UPLOAD_ATTEMPTS_EXHAUSTED", await ScalarStringAsync($"SELECT finalize_conflict_code FROM etl_runs WHERE run_id='{runId:D}'"));
+
+        Assert.Equal([runId], await _store.GetUnknownOutcomeRunsAsync(CancellationToken.None));
+        var recovered = await _store.RecoverVerifiedUnknownOutcomeRunAsync(runId, "test: GET etl/batches 404", 3, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.NotEqual(EtlAutoRecoveryResult.Refused, recovered.Result);
+        Assert.NotNull(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
+    }
+
+    // A missing spool file never heals at ERP: that exhaustion stays for the operator.
+    [Fact]
+    public async Task A_run_exhausted_by_a_failing_precheck_is_not_auto_recovered()
+    {
+        var spool = new FileSpoolStore(Path.Combine(_database.Root, "spool"));
+        var (runId, batches) = await SealedRunWithFileAsync(spool);
+        var batchId = batches[0].BatchId;
+        File.Delete(batches[0].FilePath);
+        var worker = UploadWorker(_store, spool, new FakeErpClient());
+        for (var i = 0; i < 6; i++)
+        {
+            await ExecuteSqlAsync($"UPDATE etl_batches SET next_attempt_at_utc='2000-01-01T00:00:00.0000000+00:00' WHERE batch_id='{batchId:D}';");
+            await worker.RunOnceAsync(CancellationToken.None);
+        }
+        Assert.Equal("UPLOAD_ATTEMPTS_EXHAUSTED", await ScalarStringAsync($"SELECT finalize_conflict_code FROM etl_runs WHERE run_id='{runId:D}'"));
+
+        Assert.Empty(await _store.GetUnknownOutcomeRunsAsync(CancellationToken.None));
+        var refused = await _store.RecoverVerifiedUnknownOutcomeRunAsync(runId, "test", 3, DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Equal(EtlAutoRecoveryResult.Refused, refused.Result);
+    }
+
     // Stage 2026-10-25: 30 s waits let the batches burn five attempts in two minutes of a busy ERP.
     [Theory]
     [InlineData(1, 1)]
@@ -657,6 +703,7 @@ public sealed class EtlC1ReviewFixTests : IAsyncLifetime
     // RUN_GENERATION_CLOSED. The run is closed locally (A06 abandon), never an unknown outcome for A05.
     [Theory]
     [InlineData("RUN_GENERATION_CLOSED")]
+    [InlineData("RUN_CLOSED")]
     [InlineData("RUN_UNKNOWN")]
     public async Task A_batch_of_a_run_erp_closed_blocks_the_run_and_a06_abandons_it(string code)
     {

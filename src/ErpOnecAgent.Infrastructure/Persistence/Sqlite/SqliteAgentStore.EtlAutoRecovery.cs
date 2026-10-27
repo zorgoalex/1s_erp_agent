@@ -44,24 +44,53 @@ public sealed partial class SqliteAgentStore
         var runs = new List<Guid>();
         await using var connection = await factory.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT run_id FROM etl_runs WHERE status='blocked' AND finalize_conflict_code='UPLOAD_OUTCOME_UNKNOWN' AND resolved_at_utc IS NULL ORDER BY created_at_utc, run_id;";
+        command.CommandText = $"""
+            SELECT run_id FROM etl_runs r
+            WHERE r.status='blocked' AND r.resolved_at_utc IS NULL
+              AND (r.finalize_conflict_code='UPLOAD_OUTCOME_UNKNOWN' OR (r.finalize_conflict_code='UPLOAD_ATTEMPTS_EXHAUSTED' AND {OnlyNotStoredExhaustion}))
+            ORDER BY r.created_at_utc, r.run_id;
+            """;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false)) runs.Add(Guid.Parse(reader.GetString(0)));
         return runs;
     }
 
+    // 1.3.15 (user decision 2026-10-27): a run blocked UPLOAD_ATTEMPTS_EXHAUSTED only because ERP
+    // answered every attempt of the exhausted batch(es) 503 BATCH_NOT_STORED_RETRYABLE — ERP attested
+    // each time that it stored nothing — is recovered by A05 like an unknown outcome. Any other cause
+    // of exhaustion (a missing spool file, a failing precheck) stays for the operator.
+    private const string OnlyNotStoredExhaustion = """
+        EXISTS (SELECT 1 FROM etl_batches q WHERE q.run_id=r.run_id AND q.quarantine_code='UPLOAD_ATTEMPTS_EXHAUSTED')
+        AND NOT EXISTS (SELECT 1 FROM etl_batches q JOIN etl_batch_send_attempts a ON a.batch_id=q.batch_id
+                        WHERE q.run_id=r.run_id AND q.quarantine_code='UPLOAD_ATTEMPTS_EXHAUSTED'
+                          AND NOT (a.outcome='precheck_failed' AND a.last_error LIKE 'REMOTE_NOT_STORED%'))
+        """;
+
     /// <inheritdoc cref="IAgentStore.RecoverVerifiedUnknownOutcomeRunAsync"/>
-    public Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null, int batchesStoredAtErp = 0)
+    public async Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null, int batchesStoredAtErp = 0)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxChain, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(batchesStoredAtErp);
         ArgumentException.ThrowIfNullOrWhiteSpace(remoteVerification);
-        return AutoRecoverRunAsync(runId, new RecoveryCause(UnknownOutcomeRecoveryOperator, remoteVerification, "UPLOAD_OUTCOME_UNKNOWN",
+        if (await IsNotStoredExhaustionAsync(runId, cancellationToken).ConfigureAwait(false))
+            return await AutoRecoverRunAsync(runId, new RecoveryCause(UnknownOutcomeRecoveryOperator, remoteVerification, "UPLOAD_ATTEMPTS_EXHAUSTED",
+                "Every send attempt of a batch was answered 503 BATCH_NOT_STORED_RETRYABLE: ERP stored nothing and was busy longer than the attempt limit.",
+                batchesStoredAtErp), maxChain, nowUtc, currentSourceNamespace, cancellationToken).ConfigureAwait(false);
+        return await AutoRecoverRunAsync(runId, new RecoveryCause(UnknownOutcomeRecoveryOperator, remoteVerification, "UPLOAD_OUTCOME_UNKNOWN",
             batchesStoredAtErp == 0
                 ? "A batch send had an unknown outcome; ERP confirmed it did not store the batch."
                 : "A batch send had an unknown outcome: the answer was lost, ERP confirmed it stored the batch. The run was cut short and is closed without being completed.",
             batchesStoredAtErp),
-            maxChain, nowUtc, currentSourceNamespace, cancellationToken);
+            maxChain, nowUtc, currentSourceNamespace, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> IsNotStoredExhaustionAsync(Guid runId, CancellationToken cancellationToken)
+    {
+        await using var connection = await factory.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT COUNT(*) FROM etl_runs r WHERE r.run_id=$run AND r.finalize_conflict_code='UPLOAD_ATTEMPTS_EXHAUSTED' AND {OnlyNotStoredExhaustion};";
+        Add(command, "$run", runId.ToString("D"));
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture) == 1;
     }
 
     // Why a run is recovered: the blocking code it must still carry, who resolves it with what

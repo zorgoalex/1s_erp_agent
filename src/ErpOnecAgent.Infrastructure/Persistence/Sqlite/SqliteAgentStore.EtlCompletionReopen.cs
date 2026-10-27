@@ -6,8 +6,8 @@ namespace ErpOnecAgent.Infrastructure.Persistence.Sqlite;
 // A06 (user decision 2026-10-01; ERP to-onec/0073): a run whose complete could not reach ERP within
 // the attempt budget (an ERP outage longer than ~2.5 h) is reopened for completion once ERP is
 // reachable again — the SAME stored complete bytes are replayed (ERP answers 204 if it already took
-// them). A run ERP has closed itself (409 RUN_GENERATION_CLOSED / RUN_UNKNOWN at completion or, since
-// 1.3.14, at a batch upload) is
+// them). A run ERP has closed itself (409 RUN_GENERATION_CLOSED / RUN_CLOSED / RUN_UNKNOWN at completion or,
+// since 1.3.14, at a batch upload) is
 // resolved locally without a resend; the next scheduled run redoes the work.
 public sealed partial class SqliteAgentStore
 {
@@ -23,7 +23,7 @@ public sealed partial class SqliteAgentStore
         command.CommandText = """
             SELECT run_id, finalize_conflict_code FROM etl_runs
             WHERE status='blocked' AND resolved_at_utc IS NULL
-              AND (finalize_conflict_code IN ('RUN_GENERATION_CLOSED','RUN_UNKNOWN')
+              AND (finalize_conflict_code IN ('RUN_GENERATION_CLOSED','RUN_CLOSED','RUN_UNKNOWN')
                    OR (finalize_conflict_code='COMPLETION_ATTEMPTS_EXHAUSTED' AND complete_payload_json IS NOT NULL))
             ORDER BY created_at_utc, run_id;
             """;
@@ -110,7 +110,7 @@ public sealed partial class SqliteAgentStore
         var code = await ScalarStringAsync(connection, transaction,
             "SELECT finalize_conflict_code FROM etl_runs WHERE run_id=$run AND status='blocked' AND resolved_at_utc IS NULL;",
             cancellationToken, ("$run", runText)).ConfigureAwait(false);
-        if (code is not ("RUN_GENERATION_CLOSED" or "RUN_UNKNOWN"))
+        if (code is not ("RUN_GENERATION_CLOSED" or "RUN_CLOSED" or "RUN_UNKNOWN"))
         {
             await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
             return new EtlRunResolutionOutcome.Refused(EtlRunResolutionRefusal.RunNotResolvable);

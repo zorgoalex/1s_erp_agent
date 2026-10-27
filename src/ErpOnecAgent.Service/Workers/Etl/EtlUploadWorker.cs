@@ -145,13 +145,13 @@ public sealed class EtlUploadWorker(
             await DeleteBatchFileAsync(batch, "ETL_BATCH_FILE_DELETED_REVOKED").ConfigureAwait(false);
             return true;
         }
-        if (result.Error is ErpApiException closed && closed.StatusCode == System.Net.HttpStatusCode.Conflict && closed.ApiErrorCode is RunGenerationClosed or RunUnknown)
+        if (result.Error is ErpApiException closed && closed.StatusCode == System.Net.HttpStatusCode.Conflict && closed.ApiErrorCode is RunGenerationClosed or RunClosed or RunUnknown)
         {
             // ERP closed the run itself (abandoned after 24 h without complete, or a closed source
             // generation): nothing was stored and nothing of this run will ever be accepted. The run
             // is blocked with ERP's code and A06 abandons it locally — never an unknown outcome that
             // A05 would re-queue. Stage 2026-10-27: a nightly full sync ERP had abandoned while it
-            // waited behind a held run.
+            // waited behind a held run; ERP answered its batch RUN_CLOSED (1.3.15).
             var refused = await RecordOutcomeAsync(due.BatchId, () => store.FailClaimedBatchSendAsync(due.BatchId, claim.AttemptId,
                 $"ERP answered 409 {closed.ApiErrorCode} (requestId {closed.RequestId})", result.HttpStatus, CancellationToken.None, closed.ApiErrorCode)).ConfigureAwait(false);
             logger.LogWarning("ETL_BATCH_RUN_CLOSED_AT_ERP BatchId={BatchId} RunId={RunId} Code={Code} Outcome={Outcome} — ERP closed the run; it is abandoned locally", due.BatchId, due.RunId, closed.ApiErrorCode, refused);
@@ -195,6 +195,7 @@ public sealed class EtlUploadWorker(
     internal const string EntityRevoked = "ENTITY_REVOKED";
     internal const string BatchRefused = "BATCH_REFUSED";
     internal const string RunGenerationClosed = "RUN_GENERATION_CLOSED";
+    internal const string RunClosed = "RUN_CLOSED";
     internal const string RunUnknown = "RUN_UNKNOWN";
 
     // ERP attested it stored nothing and asks to come back (its single upload slot of this agent is

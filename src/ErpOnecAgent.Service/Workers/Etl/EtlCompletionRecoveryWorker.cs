@@ -11,7 +11,7 @@ namespace ErpOnecAgent.Service.Workers.Etl;
 /// <item>COMPLETION_ATTEMPTS_EXHAUSTED (ERP was away longer than the attempt budget, ~2.5 h) — reopened
 /// for completion once ERP has answered since the block; the completion worker replays the same stored
 /// bytes (ERP: 204 if it already took them). At most Etl:MaxCompletionReopens times.</item>
-/// <item>RUN_GENERATION_CLOSED / RUN_UNKNOWN at completion or a batch upload (ERP closed the run itself, e.g. abandoned after 24 h) —
+/// <item>RUN_GENERATION_CLOSED / RUN_CLOSED / RUN_UNKNOWN at completion or a batch upload (ERP closed the run itself, e.g. abandoned after 24 h) —
 /// resolved R1 abandon by the system operator; the next scheduled run redoes the work.</item>
 /// </list>
 /// </summary>
@@ -49,7 +49,7 @@ public sealed class EtlCompletionRecoveryWorker(
         var handled = 0;
         foreach (var candidate in await store.GetCompletionRecoveryCandidatesAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (candidate.ConflictCode is "RUN_GENERATION_CLOSED" or "RUN_UNKNOWN")
+            if (candidate.ConflictCode is "RUN_GENERATION_CLOSED" or "RUN_CLOSED" or "RUN_UNKNOWN")
             {
                 var resolved = await store.ResolveClosedAtErpRunAsync(candidate.RunId, DateTimeOffset.UtcNow, cancellationToken).ConfigureAwait(false);
                 if (resolved is EtlRunResolutionOutcome.Resolved)
