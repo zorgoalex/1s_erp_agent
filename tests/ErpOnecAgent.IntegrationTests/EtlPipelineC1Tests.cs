@@ -731,6 +731,42 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
         Assert.Equal(5, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
     }
 
+    // Stage 2026-10-25: the redo started while ERP was still closing the interrupted run and every
+    // batch of the redo was refused 503. The redo waits until the closing complete is no longer pending.
+    [Fact]
+    public async Task A_redo_waits_until_the_close_of_the_interrupted_run_is_no_longer_pending()
+    {
+        var h = NewHarness(["clients"], runOnStartup: false);
+        h.OData.Rows["clients"] = [ClientRow("A1", "2026-09-19T09:50:00Z")];
+        var interrupted = await ExtractBaselineAsync(h, "clients");
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        var now = new DateTimeOffset(2026, 10, 3, 14, 1, 2, TimeSpan.Zero);
+        var signal = new EtlScheduleSignal();
+        using var worker = h.NewExtractionWorker(() => now, signal);
+        await worker.InitializeScheduleAsync(CancellationToken.None);
+        Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, await RunUploadPassAsync(h));
+        Assert.Equal(1, await RunCompletionPassAsync(h));
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+
+        // The close is queued and its next attempt is in the future (ERP answered 503 RUN_NOT_READY).
+        await ExecuteSqlAsync(
+            "INSERT INTO etl_run_interruption_notices(run_id,payload_json,status,attempt_count,next_attempt_at_utc,created_at_utc,updated_at_utc) VALUES($run,'{}','pending',1,$next,$now,$now);",
+            ("$run", interrupted.ToString("D")), ("$next", Now(DateTimeOffset.UtcNow.AddMinutes(5))), ("$now", Now(DateTimeOffset.UtcNow)));
+        now = new DateTimeOffset(2026, 10, 3, 14, 10, 0, TimeSpan.Zero);
+        signal.RequestRedo();
+        Assert.False(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.True(signal.IsRedoRequested);
+        Assert.Equal(2, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+
+        // ERP took the close: the redo runs now.
+        await ExecuteSqlAsync("UPDATE etl_run_interruption_notices SET status='sent';");
+        Assert.True(await worker.RunOnceAsync(CancellationToken.None));
+        Assert.False(signal.IsRedoRequested);
+        Assert.Equal(3, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+    }
+
     // OneC:QuietWindowLocal: around a scheduled reboot of the computer the agent starts nothing and asks 1C nothing.
     [Fact]
     public async Task Inside_the_quiet_window_no_run_starts_and_the_waiting_work_is_taken_when_it_ends()

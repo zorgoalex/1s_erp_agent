@@ -643,6 +643,49 @@ public sealed class EtlC1ReviewFixTests : IAsyncLifetime
         Assert.Equal("UPLOAD_ATTEMPTS_EXHAUSTED", await ScalarStringAsync($"SELECT quarantine_code FROM etl_batches WHERE batch_id='{batchId:D}'"));
     }
 
+    // Stage 2026-10-25: 30 s waits let the batches burn five attempts in two minutes of a busy ERP.
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 4)]
+    [InlineData(3, 15)]
+    [InlineData(4, 15)]
+    [InlineData(9, 15)]
+    public void E2_not_stored_waits_grow_to_cover_a_busy_erp(int attemptNo, int minutes) =>
+        Assert.Equal(TimeSpan.FromMinutes(minutes), EtlUploadWorker.NotStoredBackoff(attemptNo));
+
+    // ERP to-onec/0169: a run ERP abandoned (24 h without complete) answers its batches 409
+    // RUN_GENERATION_CLOSED. The run is closed locally (A06 abandon), never an unknown outcome for A05.
+    [Theory]
+    [InlineData("RUN_GENERATION_CLOSED")]
+    [InlineData("RUN_UNKNOWN")]
+    public async Task A_batch_of_a_run_erp_closed_blocks_the_run_and_a06_abandons_it(string code)
+    {
+        var spool = new FileSpoolStore(Path.Combine(_database.Root, "spool"));
+        var (runId, batches) = await SealedRunWithFileAsync(spool, batchCount: 2);
+        var erp = new FakeErpClient
+        {
+            Handler = (_, _, _) => Task.FromException<BatchUploadResponse>(new ErpApiException(System.Net.HttpStatusCode.Conflict, code, null, "req-7"))
+        };
+        var worker = UploadWorker(_store, spool, erp);
+
+        await worker.RunOnceAsync(CancellationToken.None);
+        var sentFirst = erp.UploadCalls;
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(sentFirst, erp.UploadCalls);
+        Assert.Equal("blocked", await ScalarStringAsync($"SELECT status FROM etl_runs WHERE run_id='{runId:D}'"));
+        Assert.Equal(code, await ScalarStringAsync($"SELECT finalize_conflict_code FROM etl_runs WHERE run_id='{runId:D}'"));
+        Assert.Equal("rejected_ack", await ScalarStringAsync($"SELECT outcome FROM etl_batch_send_attempts WHERE batch_id='{erp.UploadedBatchIds[0]:D}'"));
+        Assert.Empty(await _store.GetUnknownOutcomeRunsAsync(CancellationToken.None));
+
+        var recovery = new EtlCompletionRecoveryWorker(_store, new AgentRuntimeState(), Options.Create(new EtlOptions()), NullLogger<EtlCompletionRecoveryWorker>.Instance);
+        Assert.Equal(1, await recovery.RunOnceAsync(CancellationToken.None));
+        Assert.NotNull(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
+        Assert.Equal("abandon", await ScalarStringAsync($"SELECT decision FROM etl_run_resolutions WHERE run_id='{runId:D}'"));
+        Assert.Contains("batch upload", await ScalarStringAsync($"SELECT remote_verification FROM etl_run_resolutions WHERE run_id='{runId:D}'"), StringComparison.Ordinal);
+        Assert.Equal(2, await ScalarAsync($"SELECT COUNT(*) FROM etl_batches WHERE run_id='{runId:D}' AND status='dead_letter'"));
+    }
+
     [Fact]
     public async Task E2_an_absurd_retry_after_is_capped()
     {

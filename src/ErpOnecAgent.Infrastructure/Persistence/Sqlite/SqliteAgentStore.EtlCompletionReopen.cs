@@ -6,7 +6,8 @@ namespace ErpOnecAgent.Infrastructure.Persistence.Sqlite;
 // A06 (user decision 2026-10-01; ERP to-onec/0073): a run whose complete could not reach ERP within
 // the attempt budget (an ERP outage longer than ~2.5 h) is reopened for completion once ERP is
 // reachable again — the SAME stored complete bytes are replayed (ERP answers 204 if it already took
-// them). A run ERP has closed itself (409 RUN_GENERATION_CLOSED / RUN_UNKNOWN at completion) is
+// them). A run ERP has closed itself (409 RUN_GENERATION_CLOSED / RUN_UNKNOWN at completion or, since
+// 1.3.14, at a batch upload) is
 // resolved locally without a resend; the next scheduled run redoes the work.
 public sealed partial class SqliteAgentStore
 {
@@ -21,8 +22,9 @@ public sealed partial class SqliteAgentStore
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT run_id, finalize_conflict_code FROM etl_runs
-            WHERE status='blocked' AND resolved_at_utc IS NULL AND complete_payload_json IS NOT NULL
-              AND finalize_conflict_code IN ('COMPLETION_ATTEMPTS_EXHAUSTED','RUN_GENERATION_CLOSED','RUN_UNKNOWN')
+            WHERE status='blocked' AND resolved_at_utc IS NULL
+              AND (finalize_conflict_code IN ('RUN_GENERATION_CLOSED','RUN_UNKNOWN')
+                   OR (finalize_conflict_code='COMPLETION_ATTEMPTS_EXHAUSTED' AND complete_payload_json IS NOT NULL))
             ORDER BY created_at_utc, run_id;
             """;
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -106,18 +108,22 @@ public sealed partial class SqliteAgentStore
         await using var connection = await factory.OpenAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var code = await ScalarStringAsync(connection, transaction,
-            "SELECT finalize_conflict_code FROM etl_runs WHERE run_id=$run AND status='blocked' AND resolved_at_utc IS NULL AND complete_payload_json IS NOT NULL;",
+            "SELECT finalize_conflict_code FROM etl_runs WHERE run_id=$run AND status='blocked' AND resolved_at_utc IS NULL;",
             cancellationToken, ("$run", runText)).ConfigureAwait(false);
         if (code is not ("RUN_GENERATION_CLOSED" or "RUN_UNKNOWN"))
         {
             await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
             return new EtlRunResolutionOutcome.Refused(EtlRunResolutionRefusal.RunNotResolvable);
         }
+        // Refused at a batch upload (1.3.14) the run has no stored complete; at completion it has.
+        var uploadRefused = await ScalarLongAsync(connection, transaction,
+            "SELECT COUNT(*) FROM etl_runs WHERE run_id=$run AND complete_payload_json IS NULL;",
+            cancellationToken, ("$run", runText)).ConfigureAwait(false) == 1;
         // Abandon: ERP closed the run and discarded its staging; nothing is resent and nothing is
         // re-queued here — watermarks were never committed, so the next run reads the same changes.
         var outcome = await ResolveInTransactionAsync(connection, transaction,
             new EtlRunResolutionRequest(runId, ClosedAtErpOperator, EtlRunResolutionDecision.Abandon,
-                $"ERP answered 409 {code} to the completion: the run is closed at ERP (to-onec/0073)", WorkersQuiesced: true),
+                $"ERP answered 409 {code} to the {(uploadRefused ? "batch upload" : "completion")}: the run is closed at ERP (to-onec/0073, to-onec/0169)", WorkersQuiesced: true),
             now, cancellationToken).ConfigureAwait(false);
         if (outcome is EtlRunResolutionOutcome.Resolved) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         else await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);

@@ -11,7 +11,7 @@ namespace ErpOnecAgent.Service.Workers.Etl;
 /// <item>COMPLETION_ATTEMPTS_EXHAUSTED (ERP was away longer than the attempt budget, ~2.5 h) — reopened
 /// for completion once ERP has answered since the block; the completion worker replays the same stored
 /// bytes (ERP: 204 if it already took them). At most Etl:MaxCompletionReopens times.</item>
-/// <item>RUN_GENERATION_CLOSED / RUN_UNKNOWN (ERP closed the run itself, e.g. abandoned after 24 h) —
+/// <item>RUN_GENERATION_CLOSED / RUN_UNKNOWN at completion or a batch upload (ERP closed the run itself, e.g. abandoned after 24 h) —
 /// resolved R1 abandon by the system operator; the next scheduled run redoes the work.</item>
 /// </list>
 /// </summary>

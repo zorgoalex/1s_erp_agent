@@ -244,7 +244,7 @@ public interface IAgentStore
     Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null, int batchesStoredAtErp = 0) =>
         throw new NotSupportedException("This store does not support A05 verification.");
 
-    /// <summary>A06: unresolved runs blocked at completion with COMPLETION_ATTEMPTS_EXHAUSTED, RUN_GENERATION_CLOSED or RUN_UNKNOWN. Read-only.</summary>
+    /// <summary>A06: unresolved runs blocked at completion with COMPLETION_ATTEMPTS_EXHAUSTED, or at completion or a batch upload with RUN_GENERATION_CLOSED or RUN_UNKNOWN. Read-only.</summary>
     Task<IReadOnlyList<EtlCompletionRecoveryCandidate>> GetCompletionRecoveryCandidatesAsync(CancellationToken cancellationToken) =>
         throw new NotSupportedException("This store does not support A06.");
 
@@ -258,7 +258,7 @@ public interface IAgentStore
         throw new NotSupportedException("This store does not support A06.");
 
     /// <summary>
-    /// A06: a run whose completion ERP refused with 409 RUN_GENERATION_CLOSED or RUN_UNKNOWN is closed
+    /// A06: a run whose completion or batch upload ERP refused with 409 RUN_GENERATION_CLOSED or RUN_UNKNOWN is closed
     /// at ERP (to-onec/0073); it is resolved R1 abandon by the system operator, nothing is resent or
     /// re-queued and no watermark moves.
     /// </summary>

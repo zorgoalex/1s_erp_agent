@@ -126,7 +126,7 @@ public sealed class EtlUploadWorker(
             // batch (same batchId and Idempotency-Key) is sent again after max(Retry-After,
             // backoff), within the durable attempt bound. Should ERP have stored it after all,
             // the replay under the same Idempotency-Key returns the original ACK.
-            var backoff = CommandPolicy.BackoffDelay(claim.AttemptNo, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5));
+            var backoff = NotStoredBackoff(claim.AttemptNo);
             var wait = notStored.RetryAfter is { } retryAfter && retryAfter > backoff ? retryAfter : backoff;
             if (wait > MaxNotStoredRetryWait) wait = MaxNotStoredRetryWait;
             var retried = await RecordOutcomeAsync(due.BatchId, () => store.RetryClaimedBatchSendAsync(due.BatchId, claim.AttemptId,
@@ -143,6 +143,18 @@ public sealed class EtlUploadWorker(
                 $"ERP answered 409 {EntityRevoked} (requestId {revoked.RequestId})", result.HttpStatus, CancellationToken.None, EntityRevoked)).ConfigureAwait(false);
             logger.LogWarning("ETL_BATCH_ENTITY_REVOKED BatchId={BatchId} Entity={Entity} Outcome={Outcome}", due.BatchId, due.EntityName, refused);
             await DeleteBatchFileAsync(batch, "ETL_BATCH_FILE_DELETED_REVOKED").ConfigureAwait(false);
+            return true;
+        }
+        if (result.Error is ErpApiException closed && closed.StatusCode == System.Net.HttpStatusCode.Conflict && closed.ApiErrorCode is RunGenerationClosed or RunUnknown)
+        {
+            // ERP closed the run itself (abandoned after 24 h without complete, or a closed source
+            // generation): nothing was stored and nothing of this run will ever be accepted. The run
+            // is blocked with ERP's code and A06 abandons it locally — never an unknown outcome that
+            // A05 would re-queue. Stage 2026-10-27: a nightly full sync ERP had abandoned while it
+            // waited behind a held run.
+            var refused = await RecordOutcomeAsync(due.BatchId, () => store.FailClaimedBatchSendAsync(due.BatchId, claim.AttemptId,
+                $"ERP answered 409 {closed.ApiErrorCode} (requestId {closed.RequestId})", result.HttpStatus, CancellationToken.None, closed.ApiErrorCode)).ConfigureAwait(false);
+            logger.LogWarning("ETL_BATCH_RUN_CLOSED_AT_ERP BatchId={BatchId} RunId={RunId} Code={Code} Outcome={Outcome} — ERP closed the run; it is abandoned locally", due.BatchId, due.RunId, closed.ApiErrorCode, refused);
             return true;
         }
         if (result.Error is ErpApiException refusal && IsDefiniteBatchRefusal(refusal))
@@ -182,6 +194,18 @@ public sealed class EtlUploadWorker(
 
     internal const string EntityRevoked = "ENTITY_REVOKED";
     internal const string BatchRefused = "BATCH_REFUSED";
+    internal const string RunGenerationClosed = "RUN_GENERATION_CLOSED";
+    internal const string RunUnknown = "RUN_UNKNOWN";
+
+    // ERP attested it stored nothing and asks to come back (its single upload slot of this agent is
+    // busy, the spool is full). Stage 2026-10-25: 30 s waits let 44 batches burn their five attempts
+    // in two minutes while ERP finished the previous run. 1, 4, 15, 15 min: the attempt limit now
+    // covers about 35 minutes of a busy ERP.
+    internal static TimeSpan NotStoredBackoff(int attemptNo)
+    {
+        var minutes = Math.Pow(4, Math.Max(0, attemptNo - 1));
+        return minutes >= MaxNotStoredRetryWait.TotalMinutes ? MaxNotStoredRetryWait : TimeSpan.FromMinutes(minutes);
+    }
 
     // A request ERP itself validated and rejected: an ERP error code AND a status that says "this
     // request is wrong". A 4xx without an ERP code (a proxy) and every 409/5xx stay unknown outcomes.

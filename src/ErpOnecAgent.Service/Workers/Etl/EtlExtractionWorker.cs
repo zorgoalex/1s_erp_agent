@@ -54,6 +54,7 @@ public sealed class EtlExtractionWorker(
     // being interrupted is retried by the clock, not in a loop.
     private bool _redoAllowed = true;
     private bool _tickIsRedo;
+    private bool _redoHoldLogged;
     internal Func<DateTimeOffset> Clock { get; init; } = static () => DateTimeOffset.UtcNow;
     internal string AgentVersion { get; init; } = ThisAssembly.Version;
 
@@ -84,11 +85,12 @@ public sealed class EtlExtractionWorker(
         // OneC:QuietWindowLocal: no run starts inside the window or too close before it. A due tick,
         // a waiting job and a requested redo all stay due and are taken when the window ends.
         if (quiet?.BlocksNewRun() == true) return false;
+        var redoDue = scheduleSignal?.IsRedoRequested == true && !await RedoWaitsForCloseAsync(cancellationToken).ConfigureAwait(false);
         // An idle pass (every 2 s) stays local. Found on stage 2026-10-03: the identity check below
         // ran on EVERY pass — 43 000 requests a day to the 1C HTTP service, each a 1C session and
         // event-log records. 1C and the spool are touched only when there is something to do: the
         // schedule tick is due, a redo was requested, or a job or a scheduled run waits.
-        if (Clock() < _nextScheduleTick && scheduleSignal?.IsRedoRequested != true)
+        if (Clock() < _nextScheduleTick && !redoDue)
         {
             var idleNow = DateTimeOffset.UtcNow;
             var waiting = await store.GetDispatchableEtlJobsAsync(1, idleNow, cancellationToken).ConfigureAwait(false);
@@ -116,7 +118,7 @@ public sealed class EtlExtractionWorker(
             return false;
         }
 
-        if (scheduleSignal?.TryConsumeRedo() == true && etlOptions.Value.RedoInterruptedScheduledRun)
+        if (redoDue && scheduleSignal!.TryConsumeRedo() && etlOptions.Value.RedoInterruptedScheduledRun)
         {
             if (_redoAllowed)
             {
@@ -153,6 +155,26 @@ public sealed class EtlExtractionWorker(
             }
         }
         return false;
+    }
+
+    // Stage 2026-10-25: the redo started while ERP was still closing the interrupted run; ERP held
+    // the agent's single upload slot and refused every batch of the redo with 503. The redo waits
+    // while a closing complete of an interrupted run is still pending (until it is sent, refused
+    // or given up); the clock slots are not held.
+    private async Task<bool> RedoWaitsForCloseAsync(CancellationToken cancellationToken)
+    {
+        var pending = await store.GetDueInterruptionNoticesAsync(1, DateTimeOffset.MaxValue, cancellationToken).ConfigureAwait(false);
+        if (pending.Count == 0)
+        {
+            _redoHoldLogged = false;
+            return false;
+        }
+        if (!_redoHoldLogged)
+        {
+            _redoHoldLogged = true;
+            logger.LogInformation("ETL_SCHEDULE_REDO_WAITS_FOR_CLOSE RunId={RunId} — the redo starts once ERP has taken the close of the interrupted run", pending[0].RunId);
+        }
+        return true;
     }
 
     /// <summary>
