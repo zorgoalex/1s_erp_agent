@@ -775,6 +775,45 @@ public sealed class CommandExecutionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Business_error_passes_extension_details_to_ERP_without_outcomeUnknown()
+    {
+        using var details = JsonDocument.Parse("""{"ref":"9f2c","messages":["Не хватает остатка"],"field":"lines[0]","outcomeUnknown":true}""");
+        var detailsElement = details.RootElement.Clone();
+        var onec = new FakeOnec
+        {
+            OnExecute = (command, _) => Task.FromResult(new OnecExecutionResult(OnecExecutionKind.BusinessError,
+                new(command.CommandId, "business_failed", null, new("DUPLICATE_ERP_KEY", "exists", false, detailsElement), [], 1), 200, "DUPLICATE_ERP_KEY", "exists"))
+        };
+        var service = new CommandExecutionService(_store, onec, static () => 12);
+        var command = MakeCommand(expiresAtUtc: null);
+        await _store.StoreCommandAsync(command, DateTimeOffset.UtcNow, CancellationToken.None);
+
+        await service.ProcessAsync(await ReadyForAsync(command.CommandId), NeverAdministrative, CancellationToken.None);
+
+        var error = (await ResultForAsync(command.CommandId)).GetProperty("error");
+        Assert.Equal("DUPLICATE_ERP_KEY", error.GetProperty("code").GetString());
+        Assert.False(error.GetProperty("retryable").GetBoolean());
+        var passed = error.GetProperty("details");
+        Assert.Equal("9f2c", passed.GetProperty("ref").GetString());
+        Assert.Equal("Не хватает остатка", passed.GetProperty("messages")[0].GetString());
+        Assert.Equal("lines[0]", passed.GetProperty("field").GetString());
+        Assert.False(passed.TryGetProperty("outcomeUnknown", out _));
+    }
+
+    [Fact]
+    public void Business_error_details_are_an_object_within_the_size_limit()
+    {
+        static JsonElement Parse(string json) { using var document = JsonDocument.Parse(json); return document.RootElement.Clone(); }
+
+        Assert.Empty(BusinessErrorDetails.FromExtension(null));
+        Assert.Empty(BusinessErrorDetails.FromExtension(Parse("""["a"]""")));
+        Assert.Empty(BusinessErrorDetails.FromExtension(Parse("\"text\"")));
+        var large = BusinessErrorDetails.FromExtension(Parse($$"""{"messages":["{{new string('x', BusinessErrorDetails.MaxBytes)}}"]}"""));
+        Assert.True(large["truncated"]!.GetValue<bool>());
+        Assert.Single(large);
+    }
+
+    [Fact]
     public async Task Restart_preserves_budget_counters_and_next_attempt_time()
     {
         var onec = new FakeOnec { StatusKind = OnecExecutionKind.Processing };

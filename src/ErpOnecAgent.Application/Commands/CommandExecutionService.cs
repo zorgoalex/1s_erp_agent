@@ -333,13 +333,14 @@ public sealed class CommandExecutionService(IAgentStore store, IOnecCommandClien
     }
 
     private Task SaveBusinessErrorAsync(CommandEnvelope command, string claimOwner, OnecExecutionResult execution, Guid? resolvedAttemptId, CancellationToken cancellationToken) =>
-        SaveErrorAsync(command, claimOwner, CommandStatus.BusinessFailedLocal, execution.ErrorCode ?? execution.Response?.Error?.Code ?? "ONEC_BUSINESS_ERROR", execution.ErrorMessage ?? execution.Response?.Error?.Message ?? "1C rejected the command.", false, resolvedAttemptId, cancellationToken);
+        SaveErrorAsync(command, claimOwner, CommandStatus.BusinessFailedLocal, execution.ErrorCode ?? execution.Response?.Error?.Code ?? "ONEC_BUSINESS_ERROR", execution.ErrorMessage ?? execution.Response?.Error?.Message ?? "1C rejected the command.", false, resolvedAttemptId, cancellationToken,
+            BusinessErrorDetails.FromExtension(execution.Response?.Error?.Details));
 
-    private async Task SaveErrorAsync(CommandEnvelope command, string claimOwner, CommandStatus status, string code, string message, bool retryable, Guid? resolvedAttemptId, CancellationToken cancellationToken)
+    private async Task SaveErrorAsync(CommandEnvelope command, string claimOwner, CommandStatus status, string code, string message, bool retryable, Guid? resolvedAttemptId, CancellationToken cancellationToken, object? extensionDetails = null)
     {
         var details = string.Equals(code, UnknownResultLimitCode, StringComparison.Ordinal)
             ? new { outcomeUnknown = true }
-            : (object)new { };
+            : extensionDetails ?? new { };
         var result = JsonSerializer.Serialize(new { commandId = command.CommandId, status = status == CommandStatus.Expired ? "expired" : status == CommandStatus.DeadLetter ? "dead_letter" : "business_error", completedAtUtc = DateTimeOffset.UtcNow, error = new { code, message, retryable, details }, resultVersion = 1 }, JsonOptions);
         var changed = await store.CompleteLocallyAsync(command.CommandId, claimOwner, status, result, null, null, resolvedAttemptId, cancellationToken).ConfigureAwait(false);
         if (changed && _hooks?.OnBusinessFailed is { } onBusinessFailed) onBusinessFailed(command.CommandId, code);
