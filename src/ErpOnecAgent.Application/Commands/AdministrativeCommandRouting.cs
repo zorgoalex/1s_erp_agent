@@ -11,5 +11,7 @@ public static class AdministrativeCommandRouting
         "resume_etl" or
         "collect_diagnostics" or
         "rotate_certificate_hint" or
-        "run_connectivity_test";
+        "run_connectivity_test" or
+        // 1.3.17 (user decision 2026-11-18, ERP to-onec/0192): reset stuck ETL runs remotely.
+        "etl_reset";
 }

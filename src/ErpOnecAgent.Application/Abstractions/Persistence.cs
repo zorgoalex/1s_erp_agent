@@ -244,6 +244,22 @@ public interface IAgentStore
     Task<EtlAutoRecovery> RecoverVerifiedUnknownOutcomeRunAsync(Guid runId, string remoteVerification, int maxChain, DateTimeOffset nowUtc, CancellationToken cancellationToken, string? currentSourceNamespace = null, int batchesStoredAtErp = 0) =>
         throw new NotSupportedException("This store does not support A05 verification.");
 
+    /// <summary>1.3.17: the block time and recovery attempt of a run, for the A05 retry backoff; null when the run is unknown. Read-only.</summary>
+    Task<EtlRunRetryState?> GetRunRetryStateAsync(Guid runId, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This store does not support the 1.3.17 retry backoff.");
+
+    /// <summary>
+    /// 1.3.17 (user decision 2026-11-18, ERP to-onec/0192): resets stuck runs. Each selected unresolved
+    /// run (blocked or failed) is resolved R1 <c>abandon</c> by <see cref="EtlResetRequest.OperatorId"/>
+    /// in its own commit: its entities and schedule key are released, its remaining batches fenced
+    /// (they stay as evidence, out of the live dead-letter count), and ERP is sent the closing
+    /// complete when it knows the run. A run R1 refuses (a live send or claim) is left untouched and
+    /// reported. When at least one run was resolved and <see cref="EtlResetRequest.FullRun"/> is set,
+    /// one new full run is queued — unless a full run is already pending.
+    /// </summary>
+    Task<EtlResetOutcome> ResetStuckRunsAsync(EtlResetRequest request, DateTimeOffset nowUtc, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This store does not support the 1.3.17 reset.");
+
     /// <summary>A06: unresolved runs blocked at completion with COMPLETION_ATTEMPTS_EXHAUSTED, or at completion or a batch upload with RUN_GENERATION_CLOSED, RUN_CLOSED or RUN_UNKNOWN. Read-only.</summary>
     Task<IReadOnlyList<EtlCompletionRecoveryCandidate>> GetCompletionRecoveryCandidatesAsync(CancellationToken cancellationToken) =>
         throw new NotSupportedException("This store does not support A06.");

@@ -117,3 +117,29 @@ public sealed record EtlAutoRecovery(Guid RunId, EtlAutoRecoveryResult Result, G
 public sealed record EtlInterruptionNotice(Guid RunId, string PayloadJson, int AttemptCount);
 
 public enum EtlInterruptionNoticeStatus { Pending, Sent, Refused, Exhausted }
+
+/// <summary>1.3.17: when A05 may next verify and retry a blocked run (its block time and recovery attempt).</summary>
+public sealed record EtlRunRetryState(Guid RunId, DateTimeOffset BlockedAtUtc, int RecoveryAttempt);
+
+/// <summary>
+/// 1.3.17 (user decision 2026-11-18, ERP to-onec/0192): a reset of stuck runs — by the agent after
+/// <c>Etl:AutoResetAfterHours</c> or by the ERP command <c>etl_reset</c>.
+/// </summary>
+/// <param name="RunIds">Only these runs; null = every unresolved run blocked at or before <paramref name="BlockedBeforeUtc"/>.</param>
+/// <param name="FullRun">The full run queued after the reset (current configuration); null = none.</param>
+public sealed record EtlResetRequest(
+    string OperatorId,
+    string Reason,
+    DateTimeOffset BlockedBeforeUtc,
+    IReadOnlyList<Guid>? RunIds,
+    EtlJobAcceptanceRequest? FullRun,
+    string? CurrentSourceNamespace);
+
+/// <summary>One run of a reset: resolved (abandon) or refused with the reason.</summary>
+public sealed record EtlResetRun(Guid RunId, string Status, string? ConflictCode, DateTimeOffset? BlockedAtUtc, EtlRunResolutionRefusal? RefusalReason);
+
+/// <summary>What a reset did. <paramref name="FullRunId"/>: the queued full run, or the pending full run already queued.</summary>
+public sealed record EtlResetOutcome(IReadOnlyList<EtlResetRun> Runs, Guid? FullRunId, bool FullRunAlreadyQueued)
+{
+    public int Resolved => Runs.Count(static run => run.RefusalReason is null);
+}

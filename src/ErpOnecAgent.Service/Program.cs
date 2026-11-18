@@ -97,6 +97,8 @@ static async Task<int> RunAsync(string[] args)
     builder.Services.AddHostedService<ErpOnecAgent.Service.Workers.Etl.EtlInterruptionNoticeWorker>();
     builder.Services.AddHostedService<ErpOnecAgent.Service.Workers.Etl.EtlUnknownOutcomeWorker>();
     builder.Services.AddHostedService<ErpOnecAgent.Service.Workers.Etl.EtlCompletionRecoveryWorker>();
+    builder.Services.AddSingleton<ErpOnecAgent.Service.Workers.Etl.EtlResetService>();
+    builder.Services.AddHostedService<ErpOnecAgent.Service.Workers.Etl.EtlAutoResetWorker>();
     builder.Services.AddHostedService<HealthMonitorWorker>();
     builder.Services.AddHostedService<HeartbeatWorker>();
     builder.Services.AddHostedService<MaintenanceWorker>();

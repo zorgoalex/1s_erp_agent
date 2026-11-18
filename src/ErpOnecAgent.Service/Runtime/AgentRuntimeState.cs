@@ -181,6 +181,13 @@ public sealed class AgentRuntimeState
     public DateTimeOffset? LastErpSuccessAtUtc { get; set; }
     public DateTimeOffset? LastOnecSuccessAtUtc { get; set; }
     public DateTimeOffset? LastEtlSuccessAtUtc { get; set; }
+    /// <summary>1.3.17: the last reset of stuck runs (24-hour auto reset or ERP etl_reset) in this process.</summary>
+    public DateTimeOffset? LastEtlResetAtUtc { get; private set; }
+    /// <summary>1.3.17: resets of stuck runs in this process.</summary>
+    public int EtlResetCount { get; private set; }
+    public void RecordEtlReset(DateTimeOffset atUtc) { LastEtlResetAtUtc = atUtc; EtlResetCount++; }
+    /// <summary>1.3.17: a reset happened and no run has succeeded since — ERP shows ETL_AUTO_RESET.</summary>
+    public bool EtlResetPending => LastEtlResetAtUtc is { } reset && (LastEtlSuccessAtUtc is not { } success || success < reset);
     public Guid? CurrentEtlRunId { get; set; }
     public bool OnecODataAvailable { get; set; }
     public bool OnecCommandApiAvailable { get; set; }

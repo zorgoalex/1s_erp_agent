@@ -1082,6 +1082,54 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
     }
 
     /// <summary>Runs the worker's claim+route pass for one stored command.</summary>
+
+    private static readonly string[] NotAGuid = ["not-a-guid"];
+
+    // 1.3.17 (user decision 2026-11-18, ERP to-onec/0192): ERP resets a stuck run remotely.
+    [Fact]
+    public async Task The_etl_reset_command_abandons_the_stuck_run_queues_a_full_run_and_reports_both()
+    {
+        var h = NewHarness(["clients"]);
+        var stuck = Guid.NewGuid();
+        var blockedAt = DateTimeOffset.UtcNow.AddMinutes(-10).ToString("O");
+        await ExecuteSqlAsync(
+            "INSERT INTO etl_runs(run_id,mode,requested_entities_json,status,finalize_conflict_code,configuration_version,created_at_utc,updated_at_utc,finished_at_utc,row_version) VALUES($run,'incremental','[\"clients\"]','blocked','UPLOAD_OUTCOME_UNKNOWN',7,$at,$at,$at,1);",
+            ("$run", stuck.ToString("D")), ("$at", blockedAt));
+
+        var invalid = MakeCommand("etl_reset", new { runIds = NotAGuid });
+        await _store.StoreCommandAsync(invalid, DateTimeOffset.UtcNow, CancellationToken.None);
+        await DriveAdminAsync(h, await ReadyForAsync(invalid.CommandId));
+        var refused = await ResultForAsync(invalid.CommandId);
+        Assert.Equal("business_error", refused.GetProperty("status").GetString());
+        Assert.Equal("VALIDATION_FAILED", refused.GetProperty("error").GetProperty("code").GetString());
+        Assert.Null(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{stuck:D}'"));
+
+        var command = MakeCommand("etl_reset", new { reason = "stuck since the ERP disk filled up" });
+        await _store.StoreCommandAsync(command, DateTimeOffset.UtcNow, CancellationToken.None);
+        await DriveAdminAsync(h, await ReadyForAsync(command.CommandId));
+
+        var result = await ResultForAsync(command.CommandId);
+        Assert.Equal("succeeded", result.GetProperty("status").GetString());
+        var data = result.GetProperty("data");
+        Assert.Equal(1, data.GetProperty("resolved").GetInt32());
+        var run = Assert.Single(data.GetProperty("runs").EnumerateArray());
+        Assert.Equal(stuck, run.GetProperty("runId").GetGuid());
+        Assert.Equal("abandoned", run.GetProperty("status").GetString());
+        Assert.Equal("UPLOAD_OUTCOME_UNKNOWN", run.GetProperty("conflictCode").GetString());
+        var full = data.GetProperty("fullRunId").GetGuid();
+        Assert.False(data.GetProperty("fullRunAlreadyQueued").GetBoolean());
+        Assert.Equal("erp:etl_reset", await ScalarStringAsync($"SELECT operator_id FROM etl_run_resolutions WHERE run_id='{stuck:D}'"));
+        Assert.Contains("stuck since the ERP disk filled up", await ScalarStringAsync($"SELECT remote_verification FROM etl_run_resolutions WHERE run_id='{stuck:D}'"), StringComparison.Ordinal);
+        Assert.Equal("bootstrap_full", await ScalarStringAsync($"SELECT mode FROM etl_jobs WHERE run_id='{full:D}'"));
+        Assert.Equal(1, h.State.EtlResetCount);
+        Assert.True(h.State.EtlResetPending);
+
+        // The queued full run is an ordinary run: the extraction worker picks it up.
+        h.OData.Rows["clients"] = [ClientRow("A1", "2026-09-19T09:50:00Z")];
+        Assert.True(await RunExtractionPassAsync(h));
+        Assert.Equal("uploading", await RunStatusAsync(full));
+    }
+
     private static async Task DriveAdminAsync(Harness h, StoredCommand command)
     {
         using var worker = h.NewCommandWorker();
@@ -1191,7 +1239,7 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
     private static readonly string[] AdministrativeTypes =
     [
         "start_full_sync", "reload_entity", "reconcile_keys", "reconcile_totals",
-        "pause_etl", "resume_etl", "collect_diagnostics", "rotate_certificate_hint", "run_connectivity_test"
+        "pause_etl", "resume_etl", "collect_diagnostics", "rotate_certificate_hint", "run_connectivity_test", "etl_reset"
     ];
 
     private static AgentRuntimeState ReadyState(AgentMode mode = AgentMode.Normal, bool localPaused = false)
@@ -1340,7 +1388,8 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
             new DiagnosticsCollector(Store, Agent, Options.Create(new ErpOptions { RequireClientCertificate = false }), OnecOptions),
             Options.Create(new CommandOptions { MaxConcurrency = 4, MaxOperationalAttempts = 12, SupportedTypes = AdministrativeTypes }),
             NullLogger<CommandExecutionWorker>.Instance,
-            refresher: Refresher);
+            refresher: Refresher,
+            etlReset: new EtlResetService(Store, Configuration, State, OnecOptions, NullLogger<EtlResetService>.Instance));
 
         public void Dispose() => Pause.Dispose();
     }

@@ -197,6 +197,21 @@ public sealed class EtlOptions
     public bool RecoverStoredUnknownOutcome { get; init; } = true;
 
     /// <summary>
+    /// 1.3.17 (user decision 2026-11-18, production stop 12–18.11): when ERP confirmed that no batch of
+    /// a blocked run is stored, retrying is provably safe, so A05 retries without a chain limit. The
+    /// pause before each retry starts at this many seconds and doubles per attempt.
+    /// </summary>
+    public int NotStoredRetryInitialDelaySeconds { get; init; } = 30;
+    /// <summary>1.3.17: the longest pause between two A05 retries of a not-stored run.</summary>
+    public int NotStoredRetryMaxDelayMinutes { get; init; } = 60;
+    /// <summary>
+    /// 1.3.17 (user decision 2026-11-18, ERP to-onec/0192): a run unresolved for this many hours is
+    /// reset by the agent itself — abandoned (R1, operator agent:auto-reset), its entities released,
+    /// its dead letters kept as evidence — and a new full run is queued. 0 disables the reset.
+    /// </summary>
+    public int AutoResetAfterHours { get; init; } = 24;
+
+    /// <summary>
     /// A06: how many times a run blocked COMPLETION_ATTEMPTS_EXHAUSTED is reopened (same stored
     /// complete replayed) after ERP becomes reachable again. 0 = never (operator R1, as before A06).
     /// </summary>

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using ErpOnecAgent.Application.Abstractions;
 using ErpOnecAgent.Application.Configuration;
+using ErpOnecAgent.Domain.Agent;
 using ErpOnecAgent.Domain.Etl;
 using ErpOnecAgent.Infrastructure.Persistence.Sqlite;
 using ErpOnecAgent.Infrastructure.Spool;
@@ -159,6 +160,170 @@ public sealed class EtlUnknownOutcomeA05Tests : IAsyncLifetime
         Assert.Equal(EtlAutoRecoveryResult.Refused, outcome.Result);
         Assert.Equal(EtlRunResolutionRefusal.RunNotResolvable, outcome.RefusalReason);
         Assert.Null(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
+    }
+
+    // ---------- 1.3.17 (user decision 2026-11-18, production stop 12–18.11; ERP to-onec/0192) ----------
+
+    [Fact]
+    public void The_not_stored_retry_pause_grows_from_the_initial_delay_to_the_maximum()
+    {
+        var options = new EtlOptions { NotStoredRetryInitialDelaySeconds = 30, NotStoredRetryMaxDelayMinutes = 60 };
+        Assert.Equal(TimeSpan.Zero, EtlUnknownOutcomeWorker.RetryDelay(0, options));
+        Assert.Equal(TimeSpan.FromSeconds(30), EtlUnknownOutcomeWorker.RetryDelay(1, options));
+        Assert.Equal(TimeSpan.FromSeconds(60), EtlUnknownOutcomeWorker.RetryDelay(2, options));
+        Assert.Equal(TimeSpan.FromSeconds(960), EtlUnknownOutcomeWorker.RetryDelay(6, options));
+        Assert.Equal(TimeSpan.FromMinutes(60), EtlUnknownOutcomeWorker.RetryDelay(8, options));
+        Assert.Equal(TimeSpan.FromMinutes(60), EtlUnknownOutcomeWorker.RetryDelay(500, options));
+    }
+
+    [Fact]
+    public async Task A_run_erp_never_stored_is_retried_past_the_chain_limit_after_a_growing_pause_without_asking_erp_meanwhile()
+    {
+        // Production 13.11: the third retry of bootstrap_full hit MaxAutoRecoveries and waited six days for a person.
+        var options = new EtlOptions { MaxAutoRecoveries = 1, NotStoredRetryInitialDelaySeconds = 30 };
+        var (firstRun, firstBatch) = await RunBlockedByA502Async();
+        var erp = new LookupErp { [firstBatch] = false };
+        Assert.Equal(1, await Worker(erp, options).RunOnceAsync(CancellationToken.None));
+
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            var run = Guid.Parse((await ScalarStringAsync("SELECT run_id FROM etl_runs WHERE status='pending'"))!);
+            var batch = await FailedUploadAsync(run, await ClaimJobOfRunAsync(run), QueryMode);
+            erp[batch] = false;
+            var asked = erp.Asked.Count;
+
+            // Blocked just now: the pause has not passed, ERP is not asked.
+            Assert.Equal(0, await Worker(erp, options).RunOnceAsync(CancellationToken.None));
+            Assert.Equal(asked, erp.Asked.Count);
+            Assert.Null(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{run:D}'"));
+
+            // After the pause of this attempt (30 s, 60 s, 120 s) the run is verified and retried again.
+            var pause = EtlUnknownOutcomeWorker.RetryDelay(attempt, options);
+            await ExecuteSqlAsync("UPDATE etl_runs SET finished_at_utc=$at WHERE run_id=$run;",
+                ("$at", DateTimeOffset.UtcNow.Add(-pause).AddSeconds(-1).ToString("O")), ("$run", run.ToString("D")));
+            Assert.Equal(1, await Worker(erp, options).RunOnceAsync(CancellationToken.None));
+            Assert.Equal("retry", await ScalarStringAsync($"SELECT decision FROM etl_run_resolutions WHERE run_id='{run:D}'"));
+        }
+        Assert.Equal(firstRun, Guid.Parse((await ScalarStringAsync("SELECT run_id FROM etl_runs ORDER BY created_at_utc LIMIT 1"))!));
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM etl_runs WHERE status='pending'"));
+    }
+
+    [Fact]
+    public async Task A_stuck_run_older_than_the_reset_age_is_abandoned_its_entities_released_and_a_new_full_run_queued()
+    {
+        var (runId, _) = await RunBlockedByA502Async();
+        await ExecuteSqlAsync("UPDATE etl_runs SET finished_at_utc=$at WHERE run_id=$run;", ("$at", DateTimeOffset.UtcNow.AddHours(-25).ToString("O")), ("$run", runId.ToString("D")));
+        Assert.Equal(1, (await _store.GetQueueMetricsAsync(CancellationToken.None)).EtlRunsUnresolved);
+        Assert.True((await _store.GetQueueMetricsAsync(CancellationToken.None)).DeadLetters >= 1);
+
+        var outcome = await _store.ResetStuckRunsAsync(ResetRequest(DateTimeOffset.UtcNow.AddHours(-24)), DateTimeOffset.UtcNow, CancellationToken.None);
+
+        Assert.Equal(1, outcome.Resolved);
+        var reset = Assert.Single(outcome.Runs);
+        Assert.Equal((runId, "abandoned", "UPLOAD_OUTCOME_UNKNOWN"), (reset.RunId, reset.Status, reset.ConflictCode));
+        Assert.Equal("agent:auto-reset", await ScalarStringAsync($"SELECT operator_id FROM etl_run_resolutions WHERE run_id='{runId:D}'"));
+        Assert.Equal("abandon", await ScalarStringAsync($"SELECT decision FROM etl_run_resolutions WHERE run_id='{runId:D}'"));
+        Assert.Equal(0, await ScalarAsync($"SELECT COUNT(*) FROM etl_entity_ownership WHERE owner_run_id='{runId:D}' AND released_at_utc IS NULL"));
+        var metrics = await _store.GetQueueMetricsAsync(CancellationToken.None);
+        Assert.Equal(0, metrics.EtlRunsUnresolved);
+        Assert.Equal(0, metrics.DeadLetters);
+        Assert.True(metrics.DeadLettersTotal >= 1); // kept as evidence
+
+        Assert.False(outcome.FullRunAlreadyQueued);
+        var full = outcome.FullRunId!.Value;
+        Assert.Equal("pending", await ScalarStringAsync($"SELECT status FROM etl_runs WHERE run_id='{full:D}'"));
+        Assert.Equal("bootstrap_full", await ScalarStringAsync($"SELECT mode FROM etl_jobs WHERE run_id='{full:D}'"));
+        Assert.Equal("[\"clients\",\"orders\"]", await ScalarStringAsync($"SELECT requested_entities_json FROM etl_runs WHERE run_id='{full:D}'"));
+        using var acceptance = JsonDocument.Parse((await ScalarStringAsync($"SELECT acceptance_result_json FROM etl_jobs WHERE run_id='{full:D}'"))!);
+        Assert.Equal(runId, acceptance.RootElement.GetProperty("reset").GetProperty("runs")[0].GetGuid());
+        // The new full run can be dispatched: the reset released everything it needs.
+        Assert.IsType<EtlJobClaimOutcome.Claimed>(await _store.TryClaimEtlJobAsync(
+            Guid.Parse((await ScalarStringAsync($"SELECT job_id FROM etl_jobs WHERE run_id='{full:D}'"))!), "test-dispatcher", DateTimeOffset.UtcNow.AddMinutes(5), DateTimeOffset.UtcNow, CancellationToken.None));
+
+        // Nothing is left to reset.
+        var again = await _store.ResetStuckRunsAsync(ResetRequest(DateTimeOffset.UtcNow), DateTimeOffset.UtcNow, CancellationToken.None);
+        Assert.Empty(again.Runs);
+        Assert.Null(again.FullRunId);
+    }
+
+    [Fact]
+    public async Task A_run_stuck_for_less_than_the_reset_age_is_left_alone()
+    {
+        var (runId, _) = await RunBlockedByA502Async();
+
+        var outcome = await _store.ResetStuckRunsAsync(ResetRequest(DateTimeOffset.UtcNow.AddHours(-24)), DateTimeOffset.UtcNow, CancellationToken.None);
+
+        Assert.Empty(outcome.Runs);
+        Assert.Null(outcome.FullRunId);
+        Assert.Null(await ScalarStringAsync($"SELECT resolved_at_utc FROM etl_runs WHERE run_id='{runId:D}'"));
+    }
+
+    [Fact]
+    public async Task A_full_run_already_waiting_behind_the_stuck_run_is_reused_instead_of_queuing_another()
+    {
+        // Production 14–18.11: ERP's nightly start_full_sync jobs were accepted and waited behind the stuck run.
+        var (stuck, _) = await RunBlockedByA502Async();
+        var waiting = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow.ToString("O");
+        await ExecuteSqlAsync(
+            "INSERT INTO etl_runs(run_id,mode,requested_entities_json,status,configuration_version,created_at_utc,updated_at_utc,row_version) VALUES($run,'bootstrap_full','[\"clients\"]','pending',7,$now,$now,1);",
+            ("$run", waiting.ToString("D")), ("$now", now));
+        await ExecuteSqlAsync(
+            "INSERT INTO etl_jobs(job_id,command_id,run_id,mode,entities_json,configuration_version,status,command_payload_hash,acceptance_result_json,created_at_utc,updated_at_utc,row_version) VALUES($job,$cmd,$run,'bootstrap_full',$defs,7,'deferred','hash','{}',$now,$now,1);",
+            ("$job", Guid.NewGuid().ToString("D")), ("$cmd", Guid.NewGuid().ToString("D")), ("$run", waiting.ToString("D")),
+            ("$defs", JsonSerializer.Serialize(new[] { Entity("clients") }, JsonOptions)), ("$now", now));
+
+        var outcome = await _store.ResetStuckRunsAsync(ResetRequest(DateTimeOffset.UtcNow, [stuck]), DateTimeOffset.UtcNow, CancellationToken.None);
+
+        Assert.Equal(1, outcome.Resolved);
+        Assert.True(outcome.FullRunAlreadyQueued);
+        Assert.Equal(waiting, outcome.FullRunId);
+        Assert.Equal(1, await ScalarAsync("SELECT COUNT(*) FROM etl_jobs WHERE status IN ('pending','deferred')"));
+    }
+
+    [Fact]
+    public async Task A_named_run_that_is_not_stuck_is_reported_as_refused_and_nothing_is_queued()
+    {
+        var unknown = Guid.NewGuid();
+
+        var outcome = await _store.ResetStuckRunsAsync(ResetRequest(DateTimeOffset.UtcNow, [unknown]), DateTimeOffset.UtcNow, CancellationToken.None);
+
+        var run = Assert.Single(outcome.Runs);
+        Assert.Equal((unknown, "refused", (EtlRunResolutionRefusal?)EtlRunResolutionRefusal.RunNotResolvable), (run.RunId, run.Status, run.RefusalReason));
+        Assert.Null(outcome.FullRunId);
+        Assert.Equal(0, await ScalarAsync("SELECT COUNT(*) FROM etl_runs"));
+    }
+
+    [Fact]
+    public void After_a_reset_the_heartbeat_says_ETL_AUTO_RESET_until_a_run_succeeds()
+    {
+        var state = new ErpOnecAgent.Service.Runtime.AgentRuntimeState();
+        state.SetRemoteMode(AgentMode.Normal);
+        state.CompleteBootstrap();
+        state.OnecCommandApiAvailable = true;
+        state.OnecODataAvailable = true;
+        var metrics = new ErpOnecAgent.Service.Runtime.AgentMetrics(long.MaxValue, 0, 0, 0, 0);
+        (string, string) Health() => ErpOnecAgent.Service.Workers.HeartbeatWorker.EvaluateHealth(state, metrics, new StorageOptions(), TimeSpan.FromSeconds(30), new QueueMetrics(0, 0, 0, 0));
+        Assert.Equal(("healthy", "OK"), Health());
+
+        state.LastEtlSuccessAtUtc = DateTimeOffset.UtcNow.AddDays(-6);
+        state.RecordEtlReset(DateTimeOffset.UtcNow);
+        Assert.Equal(("degraded", "ETL_AUTO_RESET"), Health());
+        Assert.Equal(1, state.EtlResetCount);
+
+        state.LastEtlSuccessAtUtc = DateTimeOffset.UtcNow.AddSeconds(1);
+        Assert.Equal(("healthy", "OK"), Health());
+    }
+
+    private static EtlResetRequest ResetRequest(DateTimeOffset blockedBefore, IReadOnlyList<Guid>? runIds = null) =>
+        new("agent:auto-reset", "Agent auto reset: test.", blockedBefore, runIds,
+            new EtlJobAcceptanceRequest("bootstrap_full", [Entity("clients"), Entity("orders")], 7), SourceNamespace);
+
+    private async Task<Guid> ClaimJobOfRunAsync(Guid runId)
+    {
+        var jobId = Guid.Parse((await ScalarStringAsync($"SELECT job_id FROM etl_jobs WHERE run_id='{runId:D}'"))!);
+        return Assert.IsType<EtlJobClaimOutcome.Claimed>(
+            await _store.TryClaimEtlJobAsync(jobId, "test-dispatcher", DateTimeOffset.UtcNow.AddMinutes(5), DateTimeOffset.UtcNow, CancellationToken.None)).Claim.ExtractionClaimId;
     }
 
     // ---------- helpers ----------
