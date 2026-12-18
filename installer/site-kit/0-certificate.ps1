@@ -3,5 +3,6 @@
 # Safe to run again: it does not create a second certificate. Step 1 later reuses the same certificate.
 $ErrorActionPreference = 'Stop'
 $site = Join-Path $PSScriptRoot 'appsettings.site.json'
-if (-not (Test-Path -LiteralPath $site)) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'appsettings.site.production.json') -Destination $site }
+. (Join-Path $PSScriptRoot 'site-env.ps1')
+Initialize-SiteFile $site
 & (Join-Path $PSScriptRoot 'scripts\prepare-site.ps1') -SiteConfig $site -CredentialDirectory $PSScriptRoot -CertificateOnly

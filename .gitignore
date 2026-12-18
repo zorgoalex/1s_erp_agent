@@ -17,3 +17,8 @@ local-data/
 *.snk
 installer/wix/bin/
 installer/wix/obj/
+
+.env
+.env.*
+!.env.example
+installer/site-kit/appsettings.site.json
