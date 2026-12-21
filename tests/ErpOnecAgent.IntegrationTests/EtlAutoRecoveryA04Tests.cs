@@ -276,6 +276,33 @@ public sealed class EtlAutoRecoveryA04Tests : IAsyncLifetime
         Assert.All(entities.Values, static e => Assert.Equal("failed", e.GetProperty("status").GetString()));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_failed_run_that_already_has_its_closing_notice_can_still_be_reset(bool noticeSent)
+    {
+        // Production 2026-12-19/20: the second notice hit the primary key and every reset rolled back.
+        var commandId = Guid.NewGuid();
+        var (runId, _, claim) = await ClaimedManualRunAsync(["clients"], generation: "gen-7", commandId: commandId);
+        await DeliveredCommandResultAsync(commandId);
+        await DomainOfAnotherDefinitionAsync("clients");
+        Assert.IsType<EtlEntityBeginOutcome.Rejected>(await _store.BeginEtlEntityExtractionAsync(runId, claim, Request("clients"), CancellationToken.None));
+        Assert.IsType<EtlRunTerminationOutcome.Applied>(await _store.FailEtlRunAsync(runId, claim, "FileNotFoundException", CancellationToken.None));
+        var notice = Assert.Single(await _store.GetDueInterruptionNoticesAsync(10, DateTimeOffset.UtcNow, CancellationToken.None));
+        if (noticeSent) await _store.RecordInterruptionNoticeAsync(runId, EtlInterruptionNoticeStatus.Sent, null, null, CancellationToken.None);
+
+        var outcome = await _store.ResetStuckRunsAsync(
+            new EtlResetRequest("agent:auto-reset", "test", DateTimeOffset.UtcNow.AddMinutes(1), null, null, SourceNamespace), DateTimeOffset.UtcNow, CancellationToken.None);
+
+        var reset = Assert.Single(outcome.Runs);
+        Assert.Equal((runId, "abandoned"), (reset.RunId, reset.Status));
+        Assert.Equal(0, (await _store.GetQueueMetricsAsync(CancellationToken.None)).EtlRunsUnresolved);
+        // The first notice is kept as it was: nothing is sent twice.
+        var due = await _store.GetDueInterruptionNoticesAsync(10, DateTimeOffset.UtcNow.AddMinutes(1), CancellationToken.None);
+        if (noticeSent) Assert.Empty(due);
+        else Assert.Equal(notice.PayloadJson, Assert.Single(due).PayloadJson);
+    }
+
     [Fact]
     public async Task A_failed_run_erp_does_not_know_is_not_closed()
     {

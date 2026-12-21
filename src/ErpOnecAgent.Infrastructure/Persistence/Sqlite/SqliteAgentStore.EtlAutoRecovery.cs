@@ -255,9 +255,13 @@ public sealed partial class SqliteAgentStore
         var payload = JsonSerializer.Serialize(new CompletePayloadV2(
             runId, "partial_success", run.Mode, identity, run.SourceGeneration,
             rowsRead, batchesCreated, acknowledged, nowUtc.ToUniversalTime(), items.Count, items), JsonOptions);
+        // One closing complete per run: a failed run already got its notice when it failed, and the
+        // later reset of the same run keeps that one (production 2026-12-19/20: the second INSERT hit
+        // the primary key and rolled back every reset).
         await ExecuteAsync(connection, transaction, """
             INSERT INTO etl_run_interruption_notices(run_id,payload_json,status,attempt_count,next_attempt_at_utc,last_error,created_at_utc,updated_at_utc)
-            VALUES($run,$payload,'pending',0,$now,NULL,$now,$now);
+            VALUES($run,$payload,'pending',0,$now,NULL,$now,$now)
+            ON CONFLICT(run_id) DO NOTHING;
             """, cancellationToken, ("$run", runId.ToString("D")), ("$payload", payload), ("$now", now)).ConfigureAwait(false);
         return true;
     }

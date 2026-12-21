@@ -138,7 +138,22 @@ public sealed class FileSpoolStore(string spoolRoot, long maxBatchCompressedByte
         var quarantine = Path.Combine(_root, "quarantine") + Path.DirectorySeparatorChar;
         return Task.FromResult(Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories)
             .Where(path => !path.StartsWith(quarantine, StringComparison.OrdinalIgnoreCase))
-            .Sum(static path => new FileInfo(path).Length));
+            .Sum(LengthOrZero));
+    }
+
+    // The upload worker deletes an acknowledged file at any moment, also between the enumeration and
+    // the length read. A file that is gone takes no space; it must not fail the run (production
+    // 2026-12-19: FileNotFoundException here ended the 18:01 UTC run).
+    internal static long LengthOrZero(string path)
+    {
+        try
+        {
+            return new FileInfo(path).Length;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return 0;
+        }
     }
 
     public Task QuarantineTemporaryFilesAsync(CancellationToken cancellationToken)
