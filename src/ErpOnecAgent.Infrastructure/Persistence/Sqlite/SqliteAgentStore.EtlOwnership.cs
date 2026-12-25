@@ -92,29 +92,29 @@ public sealed partial class SqliteAgentStore
         switch (core)
         {
             case ClaimCoreResult.ElderHold hold:
-            {
-                var holdMessage = $"An older pending run '{hold.ElderRunId:D}' holds an invalid manifest with unproven effects; admission is held pending explicit resolution.";
-                var held = await DeferJobAsync(connection, transaction, jobId, "elder_manifest_invalid", holdMessage, deferUntil, now, cancellationToken).ConfigureAwait(false);
-                if (!held) throw new InvalidOperationException($"ETL job {jobId:D} left the claimable state mid-transaction.");
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                return new EtlJobClaimOutcome.Deferred(EtlJobDeferralReason.ElderManifestInvalid);
-            }
+                {
+                    var holdMessage = $"An older pending run '{hold.ElderRunId:D}' holds an invalid manifest with unproven effects; admission is held pending explicit resolution.";
+                    var held = await DeferJobAsync(connection, transaction, jobId, "elder_manifest_invalid", holdMessage, deferUntil, now, cancellationToken).ConfigureAwait(false);
+                    if (!held) throw new InvalidOperationException($"ETL job {jobId:D} left the claimable state mid-transaction.");
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    return new EtlJobClaimOutcome.Deferred(EtlJobDeferralReason.ElderManifestInvalid);
+                }
             case ClaimCoreResult.Overlap:
-            {
-                const string overlapMessage = "An older pending run overlaps this manifest; the elder reserves its overlap before any newer claim.";
-                var deferred = await DeferJobAsync(connection, transaction, jobId, "queued_overlap", overlapMessage, deferUntil, now, cancellationToken).ConfigureAwait(false);
-                if (!deferred) throw new InvalidOperationException($"ETL job {jobId:D} left the claimable state mid-transaction.");
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                return new EtlJobClaimOutcome.Deferred(EtlJobDeferralReason.QueuedOverlap);
-            }
+                {
+                    const string overlapMessage = "An older pending run overlaps this manifest; the elder reserves its overlap before any newer claim.";
+                    var deferred = await DeferJobAsync(connection, transaction, jobId, "queued_overlap", overlapMessage, deferUntil, now, cancellationToken).ConfigureAwait(false);
+                    if (!deferred) throw new InvalidOperationException($"ETL job {jobId:D} left the claimable state mid-transaction.");
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    return new EtlJobClaimOutcome.Deferred(EtlJobDeferralReason.QueuedOverlap);
+                }
             case ClaimCoreResult.Busy:
-            {
-                const string busyMessage = "At least one manifest entity is owned by another active run; the partial acquisition was rolled back and the job is deferred.";
-                var deferred = await DeferJobAsync(connection, transaction, jobId, "busy_entity", busyMessage, deferUntil, now, cancellationToken).ConfigureAwait(false);
-                if (!deferred) throw new InvalidOperationException($"ETL job {jobId:D} left the claimable state mid-transaction.");
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                return new EtlJobClaimOutcome.Deferred(EtlJobDeferralReason.BusyEntity);
-            }
+                {
+                    const string busyMessage = "At least one manifest entity is owned by another active run; the partial acquisition was rolled back and the job is deferred.";
+                    var deferred = await DeferJobAsync(connection, transaction, jobId, "busy_entity", busyMessage, deferUntil, now, cancellationToken).ConfigureAwait(false);
+                    if (!deferred) throw new InvalidOperationException($"ETL job {jobId:D} left the claimable state mid-transaction.");
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    return new EtlJobClaimOutcome.Deferred(EtlJobDeferralReason.BusyEntity);
+                }
         }
         var extractionClaimId = ((ClaimCoreResult.Acquired)core).ExtractionClaimId;
 

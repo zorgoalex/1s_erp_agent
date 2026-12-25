@@ -334,7 +334,10 @@ public sealed class EtlUnknownOutcomeA05Tests : IAsyncLifetime
     // The identity the closing complete carries when the run recorded none.
     private static readonly OnecSourceBindingOptions Binding = new()
     {
-        DatabaseId = "11111111-1111-1111-1111-111111111111", ExportEpoch = "22222222-2222-2222-2222-222222222222", Environment = "test", ODataEndpoint = "https://onec.example.test/odata"
+        DatabaseId = "11111111-1111-1111-1111-111111111111",
+        ExportEpoch = "22222222-2222-2222-2222-222222222222",
+        Environment = "test",
+        ODataEndpoint = "https://onec.example.test/odata"
     };
 
     // A manual run whose first batch upload got a 502 while extraction was still going on (stage run d8975893).

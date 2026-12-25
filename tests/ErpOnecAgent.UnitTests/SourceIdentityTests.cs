@@ -17,12 +17,12 @@ public sealed class SourceIdentityTests
         string? exportEpoch = null,
         string? environment = null,
         string? odataEndpoint = null) => new()
-    {
-        DatabaseId = databaseId ?? DatabaseId.ToString("D"),
-        ExportEpoch = exportEpoch ?? ExportEpoch.ToString("D"),
-        Environment = environment ?? "test",
-        ODataEndpoint = odataEndpoint ?? BoundEndpoint
-    };
+        {
+            DatabaseId = databaseId ?? DatabaseId.ToString("D"),
+            ExportEpoch = exportEpoch ?? ExportEpoch.ToString("D"),
+            Environment = environment ?? "test",
+            ODataEndpoint = odataEndpoint ?? BoundEndpoint
+        };
 
     // Like BindingOptions but every field is passed verbatim, so null is tested too.
     private static OnecSourceBindingOptions RawBindingOptions(
@@ -30,12 +30,12 @@ public sealed class SourceIdentityTests
         string? exportEpoch,
         string? environment,
         string? odataEndpoint) => new()
-    {
-        DatabaseId = databaseId!,
-        ExportEpoch = exportEpoch!,
-        Environment = environment!,
-        ODataEndpoint = odataEndpoint!
-    };
+        {
+            DatabaseId = databaseId!,
+            ExportEpoch = exportEpoch!,
+            Environment = environment!,
+            ODataEndpoint = odataEndpoint!
+        };
 
     private static OnecSourceIdentity MatchingIdentity() =>
         new(1, "ready", "whole-infobase", DatabaseId, ExportEpoch, "test");
