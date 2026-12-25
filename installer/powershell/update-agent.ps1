@@ -68,7 +68,11 @@ function Stop-Agent {
 }
 
 function Copy-Release([string]$from, [string]$to) {
-    Get-ChildItem -LiteralPath $to -Force | Remove-Item -Recurse -Force
+    # A file can stay locked a few seconds after the process ended (antivirus scan): retry before giving up.
+    for ($attempt = 1; ; $attempt++) {
+        try { Get-ChildItem -LiteralPath $to -Force | Remove-Item -Recurse -Force; break }
+        catch { if ($attempt -ge 10) { throw }; Start-Sleep -Seconds 3 }
+    }
     Get-ChildItem -LiteralPath $from -Force | Copy-Item -Destination $to -Recurse -Force
 }
 
