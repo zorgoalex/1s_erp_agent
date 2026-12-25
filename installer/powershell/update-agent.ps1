@@ -55,10 +55,24 @@ function Stop-Agent {
         Stop-Service -Name $ServiceName -Force
         $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
     }
+    # 'Stopped' is reported before the process has exited and released its files (stage 2026-12-25:
+    # clrjit.dll still locked when the release was replaced). Wait for every agent process to end.
+    $exe = Join-Path $InstallDirectory 'ErpOnecAgent.exe'
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((Get-Date) -lt $deadline) {
+        $running = @(Get-CimInstance Win32_Process -Filter "Name='ErpOnecAgent.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $exe })
+        if (-not $running.Count) { return }
+        Start-Sleep -Seconds 2
+    }
+    throw "ErpOnecAgent.exe is still running 60 s after the service stopped."
 }
 
 function Copy-Release([string]$from, [string]$to) {
-    Get-ChildItem -LiteralPath $to -Force | Remove-Item -Recurse -Force
+    # A file can stay locked a few seconds after the process ended (antivirus scan): retry before giving up.
+    for ($attempt = 1; ; $attempt++) {
+        try { Get-ChildItem -LiteralPath $to -Force | Remove-Item -Recurse -Force; break }
+        catch { if ($attempt -ge 10) { throw }; Start-Sleep -Seconds 3 }
+    }
     Get-ChildItem -LiteralPath $from -Force | Copy-Item -Destination $to -Recurse -Force
 }
 

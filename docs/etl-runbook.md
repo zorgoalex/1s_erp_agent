@@ -24,6 +24,7 @@
 
   В журнале `ETL_AUTO_RESET` / `ETL_AUTO_RESET_DONE`, в heartbeat `ETL_AUTO_RESET`. Если новая тоже застрянет, сброс повторится через 24 ч.
 - **Удалённый сброс.** Команда ERP `etl_reset` делает то же сразу (оператор `erp:etl_reset`).
+- **Исправлено в 1.3.18.** В 1.3.17 сброс прогона в статусе `failed`, о котором ERP уже получила закрывающий complete, всегда срывался: `ETL_AUTO_RESET_PASS_FAILED` с `UNIQUE constraint failed: etl_run_interruption_notices.run_id` (прод 19–21.12.2026). На 1.3.17 такой прогон разрешает только ручная команда `--etl-resolve-run`.
 - Ручная процедура ниже нужна, только если сброс отказал (`ETL_AUTO_RESET_REFUSED`, например живая отправка или claim), или если нужно решение `retry`/`rebaseline` вместо `abandon`.
 
 ## Ситуации

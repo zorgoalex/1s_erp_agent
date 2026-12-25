@@ -20,6 +20,45 @@ public sealed class EtlDiskAdmissionTests : IDisposable
         if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
+    [Fact]
+    public void A_spool_file_deleted_after_the_enumeration_counts_as_zero()
+    {
+        // Production 2026-12-19: the uploader deleted an acknowledged file while the spool size was summed.
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "batch.ndjson.gz");
+        File.WriteAllBytes(path, new byte[7]);
+        Assert.Equal(7, FileSpoolStore.LengthOrZero(path));
+        File.Delete(path);
+        Assert.Equal(0, FileSpoolStore.LengthOrZero(path));
+        Assert.Equal(0, FileSpoolStore.LengthOrZero(Path.Combine(_root, "gone", "batch.ndjson.gz")));
+    }
+
+    [Fact]
+    public async Task The_spool_size_survives_files_deleted_concurrently()
+    {
+        var ready = Directory.CreateDirectory(Path.Combine(_root, "ready")).FullName;
+        var store = new FileSpoolStore(_root);
+        using var stop = new CancellationTokenSource();
+        var churn = Task.Run(() =>
+        {
+            for (var i = 0; !stop.IsCancellationRequested; i++)
+            {
+                var path = Path.Combine(ready, $"{i % 50}.gz");
+                File.WriteAllBytes(path, [1]);
+                File.Delete(path);
+            }
+        });
+        try
+        {
+            for (var i = 0; i < 3_000; i++) Assert.True(await store.GetSizeAsync(CancellationToken.None) >= 0);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await churn;
+        }
+    }
+
     [Theory]
     [InlineData(2_000_000, 500_000, true)]
     [InlineData(1_500_000, 500_000, false)]
