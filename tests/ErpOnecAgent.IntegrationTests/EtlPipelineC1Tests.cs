@@ -1364,7 +1364,8 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
 
         public EtlExtractionWorker NewExtractionWorker(string agentVersion) => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
-            NullLogger<EtlExtractionWorker>.Instance) { AgentVersion = agentVersion };
+            NullLogger<EtlExtractionWorker>.Instance)
+        { AgentVersion = agentVersion };
 
         public EtlExtractionWorker NewExtractionWorker(OnecQuietGate quiet) => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
@@ -1372,7 +1373,8 @@ public sealed class EtlPipelineC1Tests : IAsyncLifetime
 
         public EtlExtractionWorker NewExtractionWorker(Func<DateTimeOffset> clock, EtlScheduleSignal? signal = null) => new(
             Store, Spool, OData, IdentityGuard, Disk, State, Configuration, Etl, Storage, Agent,
-            NullLogger<EtlExtractionWorker>.Instance, signal) { Clock = clock };
+            NullLogger<EtlExtractionWorker>.Instance, signal)
+        { Clock = clock };
 
         public EtlUploadWorker NewUploadWorker() => new(
             Store, Spool, Erp, State, Etl, Agent, NullLogger<EtlUploadWorker>.Instance);

@@ -123,12 +123,12 @@ public sealed class CommandExecutionWorker(
         switch (command.CommandType)
         {
             case "start_full_sync":
-            {
-                var requested = command.Payload.TryGetProperty("entities", out var list) && list.ValueKind == JsonValueKind.Array
-                    ? list.EnumerateArray().Select(static item => item.GetString()).Where(static item => item is not null).Cast<string>().ToArray()
-                    : [];
-                return await AcceptEtlJobAsync(command, claimOwner, "bootstrap_full", requested, cancellationToken).ConfigureAwait(false);
-            }
+                {
+                    var requested = command.Payload.TryGetProperty("entities", out var list) && list.ValueKind == JsonValueKind.Array
+                        ? list.EnumerateArray().Select(static item => item.GetString()).Where(static item => item is not null).Cast<string>().ToArray()
+                        : [];
+                    return await AcceptEtlJobAsync(command, claimOwner, "bootstrap_full", requested, cancellationToken).ConfigureAwait(false);
+                }
             case "reload_entity":
                 if (!command.Payload.TryGetProperty("entity", out var entityValue) || string.IsNullOrWhiteSpace(entityValue.GetString())) { await SaveErrorAsync(command, claimOwner, CommandStatus.BusinessFailedLocal, "ENTITY_REQUIRED", "payload.entity is required.", false, cancellationToken).ConfigureAwait(false); return true; }
                 return await AcceptEtlJobAsync(command, claimOwner, "entity_reload", [entityValue.GetString()!], cancellationToken).ConfigureAwait(false);
@@ -149,42 +149,42 @@ public sealed class CommandExecutionWorker(
             case "collect_diagnostics": data = new { archivePath = await diagnostics.CollectAsync(cancellationToken).ConfigureAwait(false), containsPayload = false }; break;
             case "rotate_certificate_hint": data = new { accepted = true, administratorActionRequired = true }; break;
             case "etl_reset":
-            {
-                // 1.3.17 (to-onec/0192): payload { runIds?: [uuid], reason?: string }. Without runIds every
-                // unresolved run is reset at once; a new full run is queued with the current configuration.
-                if (etlReset is null) return false;
-                List<Guid>? runIds = null;
-                if (command.Payload.ValueKind == JsonValueKind.Object && command.Payload.TryGetProperty("runIds", out var list) && list.ValueKind != JsonValueKind.Null)
                 {
-                    runIds = [];
-                    var valid = list.ValueKind == JsonValueKind.Array;
-                    if (valid)
-                        foreach (var item in list.EnumerateArray())
-                        {
-                            if (item.ValueKind != JsonValueKind.String || !Guid.TryParse(item.GetString(), out var runId)) { valid = false; break; }
-                            runIds.Add(runId);
-                        }
-                    if (!valid || runIds.Count == 0)
+                    // 1.3.17 (to-onec/0192): payload { runIds?: [uuid], reason?: string }. Without runIds every
+                    // unresolved run is reset at once; a new full run is queued with the current configuration.
+                    if (etlReset is null) return false;
+                    List<Guid>? runIds = null;
+                    if (command.Payload.ValueKind == JsonValueKind.Object && command.Payload.TryGetProperty("runIds", out var list) && list.ValueKind != JsonValueKind.Null)
                     {
-                        await SaveErrorAsync(command, claimOwner, CommandStatus.BusinessFailedLocal, "VALIDATION_FAILED", "payload.runIds must be a non-empty array of run ids, or absent.", false, cancellationToken).ConfigureAwait(false);
-                        return true;
+                        runIds = [];
+                        var valid = list.ValueKind == JsonValueKind.Array;
+                        if (valid)
+                            foreach (var item in list.EnumerateArray())
+                            {
+                                if (item.ValueKind != JsonValueKind.String || !Guid.TryParse(item.GetString(), out var runId)) { valid = false; break; }
+                                runIds.Add(runId);
+                            }
+                        if (!valid || runIds.Count == 0)
+                        {
+                            await SaveErrorAsync(command, claimOwner, CommandStatus.BusinessFailedLocal, "VALIDATION_FAILED", "payload.runIds must be a non-empty array of run ids, or absent.", false, cancellationToken).ConfigureAwait(false);
+                            return true;
+                        }
                     }
+                    var reasonText = command.Payload.ValueKind == JsonValueKind.Object && command.Payload.TryGetProperty("reason", out var reasonValue) && reasonValue.ValueKind == JsonValueKind.String
+                        ? reasonValue.GetString() : null;
+                    if (reasonText is { Length: > 500 }) reasonText = reasonText[..500];
+                    var reset = await etlReset.ResetAsync(ErpOnecAgent.Service.Workers.Etl.EtlResetService.RemoteResetOperator,
+                        $"ERP command etl_reset {command.CommandId:D}" + (string.IsNullOrWhiteSpace(reasonText) ? "." : $": {reasonText}"),
+                        DateTimeOffset.UtcNow, runIds, cancellationToken).ConfigureAwait(false);
+                    data = new
+                    {
+                        resolved = reset.Resolved,
+                        runs = reset.Runs.Select(static run => new { runId = run.RunId, status = run.Status, conflictCode = run.ConflictCode, blockedAtUtc = run.BlockedAtUtc, refusal = run.RefusalReason?.ToString() }).ToArray(),
+                        fullRunId = reset.FullRunId,
+                        fullRunAlreadyQueued = reset.FullRunAlreadyQueued
+                    };
+                    break;
                 }
-                var reasonText = command.Payload.ValueKind == JsonValueKind.Object && command.Payload.TryGetProperty("reason", out var reasonValue) && reasonValue.ValueKind == JsonValueKind.String
-                    ? reasonValue.GetString() : null;
-                if (reasonText is { Length: > 500 }) reasonText = reasonText[..500];
-                var reset = await etlReset.ResetAsync(ErpOnecAgent.Service.Workers.Etl.EtlResetService.RemoteResetOperator,
-                    $"ERP command etl_reset {command.CommandId:D}" + (string.IsNullOrWhiteSpace(reasonText) ? "." : $": {reasonText}"),
-                    DateTimeOffset.UtcNow, runIds, cancellationToken).ConfigureAwait(false);
-                data = new
-                {
-                    resolved = reset.Resolved,
-                    runs = reset.Runs.Select(static run => new { runId = run.RunId, status = run.Status, conflictCode = run.ConflictCode, blockedAtUtc = run.BlockedAtUtc, refusal = run.RefusalReason?.ToString() }).ToArray(),
-                    fullRunId = reset.FullRunId,
-                    fullRunAlreadyQueued = reset.FullRunAlreadyQueued
-                };
-                break;
-            }
             case "run_connectivity_test":
                 var status = await health.CheckAsync(cancellationToken).ConfigureAwait(false); data = new { onecAvailable = status is not null, onec = status }; break;
             default: return false;
